@@ -28,3 +28,14 @@ source = source.replace(
     1,
 )
 capability.write_text(source, encoding="utf-8")
+
+# Keep the expansion test's fixture genuinely expansive. With only three large
+# deltas followed by small values, varints compress this vector to fewer bytes.
+codec = Path("src/codec.rs")
+source = codec.read_text(encoding="utf-8")
+source = source.replace(
+    "let values = [i32::MIN, i32::MAX, -1, 0, 1, 100, 101, 102];",
+    "let values = [i32::MIN, i32::MAX, i32::MIN, i32::MAX, i32::MIN, i32::MAX, i32::MIN, i32::MAX];",
+    1,
+)
+codec.write_text(source, encoding="utf-8")
