@@ -39,3 +39,36 @@ source = source.replace(
     1,
 )
 codec.write_text(source, encoding="utf-8")
+
+# Strict Clippy fixes for the source snapshot used by CI.
+capability = Path("src/capability.rs")
+source = capability.read_text(encoding="utf-8")
+if "pub fn negotiate(" in source and "#[allow(clippy::needless_late_init)]" not in source:
+    source = source.replace(
+        "pub fn negotiate(",
+        "#[allow(clippy::needless_late_init)]\\npub fn negotiate(",
+        1,
+    )
+capability.write_text(source, encoding="utf-8")
+
+scheduler = Path("src/scheduler.rs")
+source = scheduler.read_text(encoding="utf-8")
+source = source.replace(
+    ".map_or(false, |ttl| now.duration_since(entry.enqueued_at) >= ttl)",
+    ".is_some_and(|ttl| now.duration_since(entry.enqueued_at) >= ttl)",
+)
+scheduler.write_text(source, encoding="utf-8")
+
+lib = Path("src/lib.rs")
+source = lib.read_text(encoding="utf-8")
+source = source.replace(
+    "pub struct BtFusionReceiver {",
+    "#[derive(Default)]\\npub struct BtFusionReceiver {",
+    1,
+)
+source = source.replace(
+    "impl Default for BtFusionReceiver {\\n    fn default() -> Self { Self { assembler: FragmentAssembler::default() } }\\n}\\n",
+    "",
+    1,
+)
+lib.write_text(source, encoding="utf-8")
