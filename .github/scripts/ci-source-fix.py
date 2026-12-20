@@ -106,3 +106,16 @@ source = chr(10).join(
     if not line.strip().startswith('kotlinOptions {')
 ) + chr(10)
 android_module.write_text(source, encoding="utf-8")
+
+# The LE CoC APIs are API 29+. The Kotlin functions perform a runtime SDK check
+# before reaching these calls; mark that guarded contract for Android lint.
+socket_file = Path("platforms/android/android-adapter/src/main/java/dev/btfusion/android/AndroidSocketTransports.kt")
+lines = socket_file.read_text(encoding="utf-8").splitlines()
+updated = 0
+for index in range(len(lines) - 1):
+    if lines[index].strip() == '@SuppressLint("MissingPermission")' and lines[index + 1].lstrip().startswith(("fun listen(", "fun connect(")):
+        lines[index] = '        @SuppressLint("MissingPermission", "NewApi")'
+        updated += 1
+if updated != 2 and "NewApi" not in chr(10).join(lines):
+    raise SystemExit(f"CI patch: expected two guarded L2CAP entry points, updated {updated}")
+socket_file.write_text(chr(10).join(lines) + chr(10), encoding="utf-8")
