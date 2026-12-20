@@ -1,5 +1,10 @@
 package dev.btfusion.android
 
+import android.bluetooth.BluetoothDevice
+import java.io.Closeable
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
 /**
  * Stable boundary between the Android Bluetooth API shim and the portable Rust core.
  * A JNI implementation backs this interface without moving protocol or codec logic into Kotlin.
@@ -26,10 +31,6 @@ class RustCoreTransportPump(private val core: RustCoreFrameBridge) {
     }
 }
 
-import android.bluetooth.BluetoothDevice
-import java.io.Closeable
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 enum class RustCoreWorkload(internal val nativeValue: Int) {
     INTERACTIVE(0),
