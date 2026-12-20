@@ -6,7 +6,7 @@ The Rust crate implements the transport-independent foundation. A separate Andro
 
 ## What is implemented in this initial core
 
-- Rust library crate with no third-party runtime dependencies.
+- Portable Rust library core with no third-party runtime dependencies; the Android target uses the small JNI crate for its native boundary.
 - Explicit little-endian BTF2 frame format with version, lane, codec, stream/message identity, fragment metadata, lengths and CRC-32.
 - Bounded out-of-order fragment reassembly with lane-safe message identity, transfer and memory limits, and expiration of abandoned assemblies, plus a receiver wrapper.
 - Legacy-GATT ATT-value chunking helper with bounded reassembly and timeout cleanup. At ATT MTU 23, it carries 12 bytes per characteristic value after its chunk envelope. GATT reassembly is capped at 2 MiB; sender and receiver enforce the same bound.
@@ -19,7 +19,7 @@ The Rust crate implements the transport-independent foundation. A separate Andro
 
 ## Important scope boundaries
 
-The Android adapter source is under `platforms/android/android-adapter`. It includes BLE scanning, a matching GATT central/peripheral service, negotiated ATT MTU tracking, PHY preference/active PHY callbacks, secure LE L2CAP CoC sockets and secure Classic RFCOMM sockets. It uses a small Kotlin Android API layer while keeping codecs, scheduler and protocol in Rust. The native JNI implementation that directly owns the Rust engine is still a follow-on integration task. Windows, Linux/BlueZ, macOS and iOS adapters are not implemented.
+The Android adapter source is under `platforms/android/android-adapter`. It includes BLE scanning, a matching GATT central/peripheral service, negotiated ATT MTU tracking, PHY preference/active PHY callbacks, secure LE L2CAP CoC sockets and secure Classic RFCOMM sockets. It uses a small Kotlin Android API layer while keeping codecs, scheduler and protocol in Rust. The Android AAR now includes an arm64-v8a JNI library that owns one Rust sender, receiver and BFC1 capability exchange per GATT connection. Windows, Linux/BlueZ, macOS and iOS adapters are not implemented.
 
 Bluetooth Core 6.x/7.x feature bits and PHY selections are capability-model entries, not evidence that a device implements them. The OS adapter must query the controller/OS, inspect the connected peer, negotiate what can be used, and update the report. A preferred PHY is only a request target; the adapter must read back the actual active PHY.
 
@@ -35,7 +35,7 @@ Use `BtFusionEngine::enqueue` for opaque application data. Use `enqueue_with_hin
 
 ### Android adapter
 
-The Android adapter compiles against API 36 with AGP 9.5.3, Gradle 9.8.1 and JDK 17. API 37 HDT discovery uses reflection so the library can query the newer framework without requiring API 37 at compile time. It is a library module, so it creates AAR artifacts rather than an installable APK. See [`platforms/android/README.md`](platforms/android/README.md) for the exact Gradle tasks and runtime integration notes. The Android GitHub Actions workflow uploads both debug and release AARs after tests and lint.
+The Android adapter compiles against API 36 with AGP 9.5.3, Gradle 9.8.1 and JDK 17. API 37 HDT discovery uses reflection so the library can query the newer framework without requiring API 37 at compile time. It is a library module, so it creates AAR artifacts rather than an installable APK. See [`platforms/android/README.md`](platforms/android/README.md) for the exact Gradle tasks and runtime integration notes. The Android GitHub Actions workflow cross-compiles the Rust JNI library for arm64-v8a, packages it into both debug and release AARs, and uploads them after tests and lint.
 
 ### Rust core
 
@@ -47,13 +47,15 @@ cargo test --all-targets
 cargo clippy --all-targets
 ```
 
-GitHub Actions run #34 passed `cargo fmt --all`, `cargo test --all-targets` and `cargo clippy --all-targets -- -D warnings`, as well as Android unit tests, lint and debug/release AAR builds. Later HDT mutual-agreement regression and documentation changes are being checked in the current branch run.
+GitHub Actions run #34 passed `cargo fmt --all`, `cargo test --all-targets` and `cargo clippy --all-targets -- -D warnings`, as well as Android unit tests, lint and debug/release AAR builds. The current branch adds native bridge regression tests; CI validates the Android JNI cross-build and AAR packaging.
 
 ## Layout
 
 - `platforms/android/` — Android Gradle library adapter, GATT client/peripheral, BLE scanner, L2CAP CoC and RFCOMM sockets, capability probing and Kotlin framing tests
 - `src/capability.rs` — capability model and negotiation
 - `src/capability_exchange.rs` — versioned BFC1 peer advertisement and mutual capability negotiation
+- `src/bridge.rs` — bounded connection-scoped Rust engine bridge and Android capability mapping
+- `src/android_jni.rs` — Android JNI entry points for the Rust session owner
 - `src/codec.rs` — lossless codecs and safe decoders
 - `src/protocol.rs` — BTF2 framing, CRC and reassembly
 - `src/scheduler.rs` — bounded three-lane scheduler
@@ -63,7 +65,7 @@ GitHub Actions run #34 passed `cargo fmt --all`, `cargo test --all-targets` and 
 
 ## Current validation boundary
 
-GitHub Actions run #34 successfully built the Android framework-bound adapter, ran Android unit tests and lint, and built debug/release AARs. The same run passed Rust formatting, the full Rust test suite and Clippy. No physical Nothing Phone 3a / Android API 37 controller test has been performed.
+GitHub Actions run #34 successfully built the Android framework-bound adapter, ran Android unit tests and lint, and built debug/release AARs. The same run passed Rust formatting, the full Rust test suite and Clippy. No physical Nothing Phone 3a / Android API 37 controller test has been performed. The Android JNI library is packaged for arm64-v8a.
 
 The Android capability probe reports unknown when a new controller capability is not exposed by the running Android framework. PHY requests are preferences only; only live PHY callbacks are recorded as active. HDT remains controller/OS-dependent and cannot be software-enabled. Android's public application APIs do not expose every controller-level feature such as DLE negotiation details or link-layer retransmission policy. Do not advertise any feature as active until the platform adapter confirms it on a live connection.
 

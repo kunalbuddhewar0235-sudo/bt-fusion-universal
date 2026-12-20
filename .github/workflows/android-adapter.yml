@@ -18,11 +18,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK 36 compile toolchain (API 37 HDT is reflective)
+      - name: Install Android SDK 36 and NDK toolchain (API 37 HDT is reflective)
         shell: bash
         run: |
           set -euo pipefail
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDK_ROOT="$ANDROID_SDK_ROOT"
+          if [ -z "$SDK_ROOT" ]; then SDK_ROOT="$ANDROID_HOME"; fi
+          if [ -z "$SDK_ROOT" ]; then SDK_ROOT="/usr/local/lib/android/sdk"; fi
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
             SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
@@ -36,7 +38,9 @@ jobs:
           set +o pipefail
           yes | "$SDKMANAGER" --licenses >/dev/null
           set -o pipefail
-          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+          NDK_VERSION="27.2.12479018"
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" "platform-tools" "ndk;$NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -45,9 +49,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: aarch64-linux-android
 
       - name: Rust formatting
-        run: cargo fmt --all
+        run: cargo fmt --all -- --check
 
       - name: Rust tests
         run: cargo test --all-targets
@@ -55,7 +60,7 @@ jobs:
       - name: Rust Clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Android tests, lint and AAR builds
+      - name: Android tests, lint and AAR builds (including Rust JNI for arm64-v8a)
         run: gradle --no-daemon --stacktrace -p platforms/android :android-adapter:testDebugUnitTest :android-adapter:lintDebug :android-adapter:assembleDebug :android-adapter:assembleRelease
 
       - uses: actions/upload-artifact@v4

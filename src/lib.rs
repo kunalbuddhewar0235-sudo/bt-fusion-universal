@@ -4,12 +4,16 @@
 //! adapters are separate so the core can be reused on Android, Windows, Linux, macOS and
 //! other systems without assuming that their Bluetooth APIs expose identical features.
 
+pub mod bridge;
 pub mod capability;
 pub mod capability_exchange;
 pub mod codec;
 pub mod protocol;
 pub mod scheduler;
 pub mod transport;
+
+#[cfg(target_os = "android")]
+mod android_jni;
 
 use capability::{NegotiatedConfig, Workload};
 use codec::{encode_with_hint, CodecError, CodecHint};
@@ -104,9 +108,8 @@ pub fn negotiate(local: &capability::CapabilityReport, peer: &capability::Capabi
     capability::negotiate(local, peer, workload)
 }
 
-
 /// Bounded receiver for complete BTF2 frames delivered by a platform adapter. For GATT,
-/// first pass ATT values through `GattChunkAssembler`, then pass its completed frame here.
+/// first pass ATT values through GattChunkAssembler, then pass its completed frame here.
 #[derive(Default)]
 pub struct BtFusionReceiver {
     assembler: FragmentAssembler,
