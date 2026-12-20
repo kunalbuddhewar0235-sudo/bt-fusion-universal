@@ -6,7 +6,7 @@ plugins {
 }
 
 val repositoryRoot = rootProject.projectDir.resolve("../..").canonicalFile
-val rustJniLibsDirectory = layout.buildDirectory.dir("generated/rustJniLibs")
+val rustJniLibsDirectory = layout.buildDirectory.dir("generated/rustJniLibs").get().asFile
 val sdkRootPath = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
 val explicitNdkPath = System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT")
 val ndkRoot = explicitNdkPath?.let(::File)
@@ -68,13 +68,13 @@ val buildRustAndroidJni by tasks.registering(Exec::class) {
     inputs.files(fileTree(repositoryRoot) {
         include("Cargo.toml", "Cargo.lock", "src/**")
     })
-    outputs.file(rustJniLibsDirectory.map { it.file("arm64-v8a/libbt_fusion_core.so") })
+    outputs.file(rustJniLibsDirectory.resolve("arm64-v8a/libbt_fusion_core.so"))
     doLast {
         val compiledLibrary = repositoryRoot.resolve("target/aarch64-linux-android/release/libbt_fusion_core.so")
         if (!compiledLibrary.isFile) {
             throw GradleException("Rust Android build completed without producing $compiledLibrary")
         }
-        val destination = rustJniLibsDirectory.get().dir("arm64-v8a").file("libbt_fusion_core.so").asFile
+        val destination = rustJniLibsDirectory.resolve("arm64-v8a/libbt_fusion_core.so")
         destination.parentFile.mkdirs()
         compiledLibrary.copyTo(destination, overwrite = true)
     }
