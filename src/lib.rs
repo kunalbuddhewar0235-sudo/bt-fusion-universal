@@ -5,6 +5,7 @@
 //! other systems without assuming that their Bluetooth APIs expose identical features.
 
 pub mod capability;
+pub mod capability_exchange;
 pub mod codec;
 pub mod protocol;
 pub mod scheduler;
