@@ -1,2 +1,4 @@
-# Keep JNI entry points when the Rust FFI bridge is added.
--keepclasseswithmembers class * { native <methods>; }
+# Preserve the JNI method names used by the Rust-exported symbol names.
+-keepclasseswithmembernames class dev.btfusion.android.JniRustCoreFrameBridge {
+    native <methods>;
+}
