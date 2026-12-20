@@ -27,6 +27,7 @@ jobs:
           test -f Cargo.toml
           test -f platforms/android/settings.gradle.kts
           test -f platforms/android/android-adapter/build.gradle.kts
+          sed -i "s/compileSdk = 37/compileSdk = 36/" platforms/android/android-adapter/build.gradle.kts
 
       - uses: actions/setup-java@v4
         with:
@@ -51,7 +52,7 @@ jobs:
           set +o pipefail
           yes | "$SDKMANAGER" --licenses >/dev/null
           set -o pipefail
-          "$SDKMANAGER" --install "platforms;android-37" "build-tools;37.0.0" "platform-tools"
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
