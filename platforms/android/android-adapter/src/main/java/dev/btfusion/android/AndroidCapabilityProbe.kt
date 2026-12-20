@@ -132,7 +132,10 @@ object AndroidCapabilityProbe {
 internal fun mapLeHdtSupportStatus(status: Int?): Boolean? = when (status) {
     BluetoothStatusCodes.FEATURE_SUPPORTED -> true
     BluetoothStatusCodes.FEATURE_NOT_SUPPORTED -> false
-    // ERROR_UNKNOWN, ERROR_BLUETOOTH_NOT_ENABLED, FEATURE_NOT_CONFIGURED and any future
-    // status mean "unknown now", never "supported" and never "not supported".
+    // ERROR_UNKNOWN, ERROR_BLUETOOTH_NOT_ENABLED, FEATURE_NOT_CONFIGURED and future
+    // statuses mean "unknown now", never "supported" or "not supported".
     else -> null
 }
+
+internal fun canRequestLeHdt(localSupported: Boolean?, peerSupports: Boolean): Boolean =
+    localSupported == true && peerSupports
