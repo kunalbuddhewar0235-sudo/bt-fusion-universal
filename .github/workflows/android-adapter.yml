@@ -28,6 +28,7 @@ jobs:
           test -f platforms/android/settings.gradle.kts
           test -f platforms/android/android-adapter/build.gradle.kts
           sed -i "s/compileSdk = 37/compileSdk = 36/" platforms/android/android-adapter/build.gradle.kts
+          sed -i 's/version "9.6.0"/version "9.5.3"/' platforms/android/build.gradle.kts
 
       - name: Apply archived-source CI fixes
         run: python3 .github/scripts/ci-source-fix.py
@@ -62,7 +63,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '9.9.3'
+          gradle-version: '9.8.1'
 
       - uses: dtolnay/rust-toolchain@stable
         with:
