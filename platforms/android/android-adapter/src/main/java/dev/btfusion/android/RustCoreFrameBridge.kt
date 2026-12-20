@@ -126,7 +126,7 @@ class JniRustCoreFrameBridge(
             val sequence = ByteBuffer.wrap(packed, 1, 4)
                 .order(ByteOrder.LITTLE_ENDIAN)
                 .int.toLong() and 0xffff_ffffL
-            val lane = RustCoreLane.entries.firstOrNull { it.nativeValue == (packed[0].toInt() and 0xff) }
+            val lane = RustCoreLane.values().firstOrNull { it.nativeValue == (packed[0].toInt() and 0xff) }
                 ?: error("Native bridge returned an unknown message lane")
             RustCoreMessage(lane, sequence, packed.copyOfRange(5, packed.size))
         }
@@ -149,7 +149,7 @@ class JniRustCoreFrameBridge(
     @Synchronized
     fun canRequestLeHdt(): Boolean {
         checkOpen()
-        val mutualHdt = negotiatedFeatureMask() and HDT_FEATURE_BIT != 0L
+        val mutualHdt = (negotiatedFeatureMask() and HDT_FEATURE_BIT) != 0L
         return capabilities.leHdtSupported == true &&
             AndroidCapabilityProbe.hdtPhyMaskOrNull() != null &&
             isNegotiated() &&
