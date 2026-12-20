@@ -3,11 +3,23 @@ package dev.btfusion.android
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import android.bluetooth.BluetoothStatusCodes
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 
 class AndroidFramingTest {
+    @Test fun api37HdtStatusIsTriStateAndOnlyFeatureSupportedEnablesHdt() {
+        assertTrue(mapLeHdtSupportStatus(BluetoothStatusCodes.FEATURE_SUPPORTED) == true)
+        assertFalse(mapLeHdtSupportStatus(BluetoothStatusCodes.FEATURE_NOT_SUPPORTED) == true)
+        assertNull(mapLeHdtSupportStatus(BluetoothStatusCodes.ERROR_UNKNOWN))
+        assertNull(mapLeHdtSupportStatus(BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED))
+        assertNull(mapLeHdtSupportStatus(null))
+    }
+
     @Test fun gattChunksRoundTripAtCommonAttMtusOutOfOrder() {
         val source = ByteArray(64 * 1024) { ((it * 31) and 0xFF).toByte() }
         for (mtu in listOf(23, 64, 185, 247, 517)) {
