@@ -92,7 +92,7 @@ The Android Gradle pre-build task installs the Rust Android target when needed, 
 
 Create the bridge only after the GATT service is ready. Both endpoints must use the same connection-scoped streamId so the BFC1 hello frames belong to the same BTF2 stream.
 
-\`\`\`kotlin
+~~~kotlin
 val bridge = JniRustCoreFrameBridge(
     capabilities = latestSnapshot,
     streamId = sharedConnectionStreamId,
@@ -111,7 +111,7 @@ pump.flush(send = gattClient::sendFrame)
 
 // Drain decoded application messages on the host application's worker:
 val received = bridge.pollIncomingMessages()
-\`\`\`
+~~~
 
 The first flush sends the local BFC1 hello. Receiving the peer hello completes mutual negotiation; flush again to send any queued Rust frames. Each RustCoreMessage preserves its control/media/bulk lane and sequence. Close the bridge on disconnect. Keep calls off the Android UI thread where the surrounding transport operation may block.
 
