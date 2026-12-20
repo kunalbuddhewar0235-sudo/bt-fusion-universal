@@ -2,6 +2,7 @@ package dev.btfusion.android
 
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -18,6 +19,7 @@ data class AndroidCapabilitySnapshot(
     val extendedAdvertisingSupported: Boolean,
     val periodicAdvertisingSupported: Boolean,
     val dataLengthExtensionSupported: Boolean?,
+    val leHdtSupportStatus: Int?,
     val leHdtSupported: Boolean?,
     val leAudioSupported: Boolean?,
     val leIsochronousSupported: Boolean?,
@@ -48,9 +50,10 @@ object AndroidCapabilityProbe {
         val extAdv = Build.VERSION.SDK_INT >= 26 && safeBoolean(adapter, "isLeExtendedAdvertisingSupported") == true
         val periodic = Build.VERSION.SDK_INT >= 26 && safeBoolean(adapter, "isLePeriodicAdvertisingSupported") == true
         val dle = safeBoolean(adapter, "isLeDataLengthExtensionSupported")
-        // Public Android releases may expose new controller capabilities at different API levels.
-        // Reflection allows newer APIs without raising this library's minimum compile SDK.
-        val hdt = safeBoolean(adapter, "isLeHdtPhySupported") ?: safeBoolean(adapter, "isLeHdtSupported")
+        // API 37 returns a BluetoothStatusCodes value, not a Boolean. Reflection keeps
+        // compileSdk 36 compatibility while querying the real API 37 method on newer devices.
+        val hdtStatus = if (Build.VERSION.SDK_INT >= 37) safeInt(adapter, "isLeHighDataThroughputPhySupported") else null
+        val hdt = mapLeHdtSupportStatus(hdtStatus)
         val leAudio = safeBoolean(adapter, "isLeAudioSupported")
         val leIso = safeBoolean(adapter, "isLeIsochronousSupported")
         val channelSounding = safeBoolean(adapter, "isLeChannelSoundingSupported")
@@ -73,6 +76,7 @@ object AndroidCapabilityProbe {
             extendedAdvertisingSupported = extAdv,
             periodicAdvertisingSupported = periodic,
             dataLengthExtensionSupported = dle,
+            leHdtSupportStatus = hdtStatus,
             leHdtSupported = hdt,
             leAudioSupported = leAudio,
             leIsochronousSupported = leIso,
@@ -112,4 +116,23 @@ object AndroidCapabilityProbe {
             null
         }
     }
+
+    private fun safeInt(target: Any?, method: String): Int? {
+        if (target == null) return null
+        return try {
+            target.javaClass.getMethod(method).invoke(target) as? Int
+        } catch (_: ReflectiveOperationException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+}
+
+internal fun mapLeHdtSupportStatus(status: Int?): Boolean? = when (status) {
+    BluetoothStatusCodes.FEATURE_SUPPORTED -> true
+    BluetoothStatusCodes.FEATURE_NOT_SUPPORTED -> false
+    // ERROR_UNKNOWN, ERROR_BLUETOOTH_NOT_ENABLED, FEATURE_NOT_CONFIGURED and any future
+    // status mean "unknown now", never "supported" and never "not supported".
+    else -> null
 }
