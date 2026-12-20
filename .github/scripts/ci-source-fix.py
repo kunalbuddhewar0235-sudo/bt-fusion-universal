@@ -72,3 +72,27 @@ source = source.replace(
     1,
 )
 lib.write_text(source, encoding="utf-8")
+
+# Route Maven Central through Google's public mirror first. Maven Central started
+# returning HTTP 429 to hosted CI runners; keep the canonical repository as fallback.
+settings = Path("platforms/android/settings.gradle.kts")
+source = settings.read_text(encoding="utf-8")
+plugin_old = "repositories { google(); mavenCentral(); gradlePluginPortal() }"
+plugin_new = """repositories {
+        google()
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+        mavenCentral()
+        gradlePluginPortal()
+    }"""
+dependency_old = "repositories { google(); mavenCentral() }"
+dependency_new = """repositories {
+        google()
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+        mavenCentral()
+    }"""
+if "maven-central.storage-download.googleapis.com/maven2/" not in source:
+    if plugin_old not in source or dependency_old not in source:
+        raise SystemExit("CI patch: expected Gradle repository blocks missing")
+    source = source.replace(plugin_old, plugin_new, 1)
+    source = source.replace(dependency_old, dependency_new, 1)
+    settings.write_text(source, encoding="utf-8")
