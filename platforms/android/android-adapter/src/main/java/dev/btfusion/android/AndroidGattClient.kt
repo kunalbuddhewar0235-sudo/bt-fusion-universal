@@ -69,7 +69,7 @@ class AndroidGattClient(
 
     /** Ask the controller for a PHY. This is a preference; onPhyUpdate reports what became active. */
     @SuppressLint("MissingPermission")
-    fun requestPreferredPhy(preference: PhyPreference): Boolean {
+    fun requestPreferredPhy(preference: PhyPreference, peerSupportsHdt: Boolean = false): Boolean {
         checkPermission(Manifest.permission.BLUETOOTH_CONNECT)
         if (Build.VERSION.SDK_INT < 26) return false
         val connection = synchronized(this) { gatt } ?: return false
@@ -79,7 +79,9 @@ class AndroidGattClient(
             PhyPreference.LE_CODED_S2 -> { if (!local.leCodedSupported) return false; BluetoothDevice.PHY_LE_CODED_MASK to BluetoothDevice.PHY_OPTION_S2 }
             PhyPreference.LE_CODED_S8 -> { if (!local.leCodedSupported) return false; BluetoothDevice.PHY_LE_CODED_MASK to BluetoothDevice.PHY_OPTION_S8 }
             PhyPreference.LE_HDT -> {
-                if (local.leHdtSupported != true) return false
+                // The local API probe is only half of the negotiation. Never request HDT
+                // until the Rust peer exchange confirms that the remote endpoint also supports it.
+                if (!peerSupportsHdt || local.leHdtSupported != true) return false
                 (AndroidCapabilityProbe.hdtPhyMaskOrNull() ?: return false) to BluetoothDevice.PHY_OPTION_NO_PREFERRED
             }
             PhyPreference.CONTROLLER_DEFAULT -> 0 to BluetoothDevice.PHY_OPTION_NO_PREFERRED
@@ -181,11 +183,10 @@ class AndroidGattClient(
                 try {
                     val mtuRequestAccepted = Build.VERSION.SDK_INT >= 21 && g.requestMtu(517)
                     if (!mtuRequestAccepted) g.discoverServices()
-                    if (Build.VERSION.SDK_INT >= 26) {
-                        val hdtSupported = AndroidCapabilityProbe.inspect(appContext, adapter).leHdtSupported == true
-                        val hdtMask = if (hdtSupported) AndroidCapabilityProbe.hdtPhyMaskOrNull() else null
-                        if (hdtMask != null) g.setPreferredPhy(hdtMask, hdtMask, BluetoothDevice.PHY_OPTION_NO_PREFERRED)
-                        else if (adapter?.isLe2MPhySupported() == true) g.setPreferredPhy(BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_OPTION_NO_PREFERRED)
+                    if (Build.VERSION.SDK_INT >= 26 && adapter?.isLe2MPhySupported() == true) {
+                        // Start from a conventional PHY. HDT is requested only after the peer
+                        // capability exchange completes and the caller explicitly opts in.
+                        g.setPreferredPhy(BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_OPTION_NO_PREFERRED)
                     }
                     if (Build.VERSION.SDK_INT >= 26) g.readPhy()
                 } catch (t: Throwable) { listener.onError("GATT connection setup failed", t) }
