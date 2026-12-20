@@ -38,6 +38,19 @@ jobs:
       - name: Apply Bluetooth 7.0 capability improvements
         run: python3 .github/scripts/bluetooth-7-features.py
 
+      - name: Export post-patch source for promotion
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -czf "$RUNNER_TEMP/bt-fusion-maintained-source.tar.gz" Cargo.toml Cargo.lock README.md src platforms/android
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bt-fusion-maintained-source
+          path: ${{ runner.temp }}/bt-fusion-maintained-source.tar.gz
+          retention-days: 1
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
