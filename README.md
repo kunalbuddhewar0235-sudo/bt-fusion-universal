@@ -35,7 +35,7 @@ Use `BtFusionEngine::enqueue` for opaque application data. Use `enqueue_with_hin
 
 ### Android adapter
 
-The Android adapter targets API 37 with AGP 9.6.0, Gradle 9.9.3, Kotlin 2.5.0 and JDK 17. It is a library module, so it creates AAR artifacts rather than an installable APK. See [`platforms/android/README.md`](platforms/android/README.md) for the exact Gradle tasks and runtime integration notes. The Android GitHub Actions workflow uploads both debug and release AARs after tests and lint.
+The Android adapter compiles against API 36 with AGP 9.5.3, Gradle 9.8.1 and JDK 17. API 37 HDT discovery uses reflection so the library can query the newer framework without requiring API 37 at compile time. It is a library module, so it creates AAR artifacts rather than an installable APK. See [`platforms/android/README.md`](platforms/android/README.md) for the exact Gradle tasks and runtime integration notes. The Android GitHub Actions workflow uploads both debug and release AARs after tests and lint.
 
 ### Rust core
 
@@ -73,7 +73,7 @@ CIS parameter-update capability bits. These are capability advertisements only: 
 feature is selectable only when the platform adapter reports it supported and available
 and the peer agrees. The Android API 37 probe currently exposes HDT support status and
 the controller PHY mask, not individual HDT rates, PF0/PF1 limits, EKS, TAK or IPU.
-Those details remain unknown rather than being inferred from a Bluetooth version label.
+Those details remain unknown rather than being inferred from a Bluetooth version label. The app must send/receive the Rust BFC1 Control/Raw capability hello in both directions before it requests HDT.
 The Bluetooth controller, not BT-Fusion, performs HDT modulation, FEC, packet scheduling,
 per-packet rate selection and Link Layer retransmission.
 
