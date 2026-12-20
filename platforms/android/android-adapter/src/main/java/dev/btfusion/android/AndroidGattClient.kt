@@ -81,7 +81,7 @@ class AndroidGattClient(
             PhyPreference.LE_HDT -> {
                 // The local API probe is only half of the negotiation. Never request HDT
                 // until the Rust peer exchange confirms that the remote endpoint also supports it.
-                if (!peerSupportsHdt || local.leHdtSupported != true) return false
+                if (!canRequestLeHdt(local.leHdtSupported, peerSupportsHdt)) return false
                 (AndroidCapabilityProbe.hdtPhyMaskOrNull() ?: return false) to BluetoothDevice.PHY_OPTION_NO_PREFERRED
             }
             PhyPreference.CONTROLLER_DEFAULT -> 0 to BluetoothDevice.PHY_OPTION_NO_PREFERRED
