@@ -96,3 +96,10 @@ if "maven-central.storage-download.googleapis.com/maven2/" not in source:
     source = source.replace(plugin_old, plugin_new, 1)
     source = source.replace(dependency_old, dependency_new, 1)
     settings.write_text(source, encoding="utf-8")
+
+# AGP 9 built-in Kotlin derives its JVM target from android.compileOptions.
+# The legacy android.kotlinOptions DSL is no longer present after removing KGP plugin.
+android_module = Path("platforms/android/android-adapter/build.gradle.kts")
+source = android_module.read_text(encoding="utf-8")
+source = source.replace('    kotlinOptions { jvmTarget = "17" }\\n', "", 1)
+android_module.write_text(source, encoding="utf-8")
