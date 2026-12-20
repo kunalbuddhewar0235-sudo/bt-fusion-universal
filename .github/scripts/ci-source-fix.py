@@ -101,7 +101,8 @@ if "maven-central.storage-download.googleapis.com/maven2/" not in source:
 # The legacy android.kotlinOptions DSL is no longer present after removing KGP plugin.
 android_module = Path("platforms/android/android-adapter/build.gradle.kts")
 source = android_module.read_text(encoding="utf-8")
-source = re.sub(r'(?m)^\\s*kotlinOptions\\s*\\{\\s*jvmTarget\\s*=\\s*"17"\\s*\\}\\s*
-android_module.write_text(source, encoding="utf-8")
-, "", source)
+source = chr(10).join(
+    line for line in source.splitlines()
+    if not line.strip().startswith('kotlinOptions {')
+) + chr(10)
 android_module.write_text(source, encoding="utf-8")
