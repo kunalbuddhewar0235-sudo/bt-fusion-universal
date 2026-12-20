@@ -136,7 +136,7 @@ class AndroidGattPeripheral(
 
     /** Requests a PHY for one connected peer; actual use is reported asynchronously by callbacks. */
     @SuppressLint("MissingPermission")
-    fun requestPreferredPhy(device: BluetoothDevice, preference: PhyPreference): Boolean {
+    fun requestPreferredPhy(device: BluetoothDevice, preference: PhyPreference, peerSupportsHdt: Boolean = false): Boolean {
         if (Build.VERSION.SDK_INT < 26) return false
         checkPermission(Manifest.permission.BLUETOOTH_CONNECT)
         val snapshot = AndroidCapabilityProbe.inspect(appContext, adapter)
@@ -144,7 +144,7 @@ class AndroidGattPeripheral(
             PhyPreference.LE_2M -> { if (!snapshot.le2mSupported) return false; BluetoothDevice.PHY_LE_2M_MASK to BluetoothDevice.PHY_OPTION_NO_PREFERRED }
             PhyPreference.LE_CODED_S2 -> { if (!snapshot.leCodedSupported) return false; BluetoothDevice.PHY_LE_CODED_MASK to BluetoothDevice.PHY_OPTION_S2 }
             PhyPreference.LE_CODED_S8 -> { if (!snapshot.leCodedSupported) return false; BluetoothDevice.PHY_LE_CODED_MASK to BluetoothDevice.PHY_OPTION_S8 }
-            PhyPreference.LE_HDT -> { if (snapshot.leHdtSupported != true) return false; (AndroidCapabilityProbe.hdtPhyMaskOrNull() ?: return false) to BluetoothDevice.PHY_OPTION_NO_PREFERRED }
+            PhyPreference.LE_HDT -> { if (!peerSupportsHdt || snapshot.leHdtSupported != true) return false; (AndroidCapabilityProbe.hdtPhyMaskOrNull() ?: return false) to BluetoothDevice.PHY_OPTION_NO_PREFERRED }
             PhyPreference.CONTROLLER_DEFAULT -> 0 to BluetoothDevice.PHY_OPTION_NO_PREFERRED
         }
         val gattServer = synchronized(this) { server } ?: return false
@@ -210,11 +210,11 @@ class AndroidGattPeripheral(
                     peers.getOrPut(device.address) { Peer(device) }
                     listener.onPeerConnected(device)
                     if (Build.VERSION.SDK_INT >= 26) {
+                        // The peer's capabilities are not known at connect time. Start on
+                        // LE 2M when available; the application may request HDT after BFC1
+                        // capability negotiation returns a mutual HDT result.
                         val snapshot = AndroidCapabilityProbe.inspect(appContext, adapter)
-                        when {
-                            snapshot.leHdtSupported == true && AndroidCapabilityProbe.hdtPhyMaskOrNull() != null -> requestPreferredPhy(device, PhyPreference.LE_HDT)
-                            snapshot.le2mSupported -> requestPreferredPhy(device, PhyPreference.LE_2M)
-                        }
+                        if (snapshot.le2mSupported) requestPreferredPhy(device, PhyPreference.LE_2M)
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     peers.remove(device.address)?.assembler?.clear()
