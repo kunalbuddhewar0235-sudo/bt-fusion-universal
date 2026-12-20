@@ -18,7 +18,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK 37
+      - name: Install Android SDK 36 compile toolchain (API 37 HDT is reflective)
         shell: bash
         run: |
           set -euo pipefail
