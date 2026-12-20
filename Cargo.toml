@@ -1,0 +1,19 @@
+[package]
+name = "bt-fusion-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "Apache-2.0"
+description = "Portable, capability-driven Bluetooth data engine core"
+
+[lib]
+name = "bt_fusion_core"
+path = "src/lib.rs"
+
+[features]
+default = []
+# Platform adapters and optional codecs are intentionally separate features/crates.
+
+[dependencies]
+
+[dev-dependencies]

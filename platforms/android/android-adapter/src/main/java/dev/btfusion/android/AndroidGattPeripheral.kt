@@ -1,0 +1,332 @@
+package dev.btfusion.android
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import java.io.Closeable
+import java.util.ArrayDeque
+
+/** GATT peripheral for another BT-Fusion endpoint to connect to as a central. */
+class AndroidGattPeripheral(
+    context: Context,
+    private val listener: Listener,
+    private val maxQueuedBytesPerPeer: Int = 2 * 1024 * 1024,
+    private val maxPeers: Int = 4,
+    /** When true, Android enforces an encrypted BLE link before characteristic/CCCD access. */
+    private val requireEncryptedLink: Boolean = true,
+) : Closeable {
+    interface Listener {
+        fun onPeerConnected(device: BluetoothDevice)
+        fun onFrame(device: BluetoothDevice, frame: ByteArray)
+        fun onPeerDisconnected(device: BluetoothDevice)
+        fun onCapabilitiesChanged(device: BluetoothDevice, capabilities: AndroidCapabilitySnapshot) {}
+        fun onError(message: String, cause: Throwable? = null)
+    }
+
+    private data class Peer(
+        val device: BluetoothDevice,
+        var mtu: Int = 23,
+        val assembler: GattChunkAssembler = GattChunkAssembler(),
+        val notifications: ArrayDeque<ByteArray> = ArrayDeque(),
+        var queuedBytes: Int = 0,
+        var notificationInFlight: Boolean = false,
+        var subscribed: Boolean = false,
+        var useIndications: Boolean = true,
+    )
+
+    private val appContext = context.applicationContext
+    private val manager = appContext.getSystemService(BluetoothManager::class.java)
+    private val adapter = manager?.adapter
+    private var server: BluetoothGattServer? = null
+    private var advertiser: android.bluetooth.le.BluetoothLeAdvertiser? = null
+    private var advertising = false
+    private var tx: BluetoothGattCharacteristic? = null
+    private val peers = LinkedHashMap<String, Peer>()
+    private var nextTransferId = 1
+    private var legacyNotificationInFlight = false
+
+    init {
+        require(maxQueuedBytesPerPeer > 0 && maxPeers > 0)
+    }
+
+    @SuppressLint("MissingPermission")
+    @Synchronized
+    fun start() {
+        checkPermission(Manifest.permission.BLUETOOTH_CONNECT)
+        checkPermission(Manifest.permission.BLUETOOTH_ADVERTISE)
+        check(server == null) { "GATT peripheral already started" }
+        val btManager = manager ?: error("BluetoothManager unavailable")
+        val btAdapter = adapter ?: error("BluetoothAdapter unavailable")
+        check(btAdapter.isEnabled) { "Bluetooth is disabled" }
+        val gattServer = btManager.openGattServer(appContext, callback) ?: error("openGattServer returned null")
+        server = gattServer
+
+        val writePermission = if (requireEncryptedLink) BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED
+            else BluetoothGattCharacteristic.PERMISSION_WRITE
+        val readPermission = if (requireEncryptedLink) BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED
+            else BluetoothGattCharacteristic.PERMISSION_READ
+        val rx = BluetoothGattCharacteristic(
+            AndroidGattClient.RX_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+            writePermission,
+        )
+        val txCharacteristic = BluetoothGattCharacteristic(
+            AndroidGattClient.TX_UUID,
+            BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_INDICATE,
+            readPermission,
+        )
+        val descriptorPermissions = if (requireEncryptedLink) {
+            BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED or BluetoothGattDescriptor.PERMISSION_WRITE_ENCRYPTED
+        } else BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+        txCharacteristic.addDescriptor(BluetoothGattDescriptor(
+            AndroidGattClient.CCCD_UUID,
+            descriptorPermissions,
+        ))
+        val service = android.bluetooth.BluetoothGattService(
+            AndroidGattClient.SERVICE_UUID,
+            android.bluetooth.BluetoothGattService.SERVICE_TYPE_PRIMARY,
+        )
+        service.addCharacteristic(rx)
+        service.addCharacteristic(txCharacteristic)
+        tx = txCharacteristic
+        if (!gattServer.addService(service)) {
+            tx = null
+            server = null
+            gattServer.close()
+            error("Could not add BT-Fusion GATT service")
+        }
+    }
+
+    /** Advertises the service UUID after Android confirms the service has been registered. */
+    @SuppressLint("MissingPermission")
+    private fun startAdvertising() {
+        if (advertising) return
+        val btAdapter = adapter ?: return
+        val leAdvertiser = btAdapter.bluetoothLeAdvertiser
+        if (leAdvertiser == null) { listener.onError("This controller does not expose a BLE advertiser"); return }
+        advertiser = leAdvertiser
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+            .setConnectable(true)
+            .setTimeout(0)
+            .build()
+        val data = AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
+            .addServiceUuid(android.os.ParcelUuid(AndroidGattClient.SERVICE_UUID))
+            .build()
+        leAdvertiser.startAdvertising(settings, data, advertiseCallback)
+    }
+
+    enum class PhyPreference { LE_2M, LE_CODED_S2, LE_CODED_S8, LE_HDT, CONTROLLER_DEFAULT }
+
+    /** Requests a PHY for one connected peer; actual use is reported asynchronously by callbacks. */
+    @SuppressLint("MissingPermission")
+    fun requestPreferredPhy(device: BluetoothDevice, preference: PhyPreference): Boolean {
+        if (Build.VERSION.SDK_INT < 26) return false
+        checkPermission(Manifest.permission.BLUETOOTH_CONNECT)
+        val snapshot = AndroidCapabilityProbe.inspect(appContext, adapter)
+        val (mask, options) = when (preference) {
+            PhyPreference.LE_2M -> { if (!snapshot.le2mSupported) return false; BluetoothDevice.PHY_LE_2M_MASK to BluetoothDevice.PHY_OPTION_NO_PREFERRED }
+            PhyPreference.LE_CODED_S2 -> { if (!snapshot.leCodedSupported) return false; BluetoothDevice.PHY_LE_CODED_MASK to BluetoothDevice.PHY_OPTION_S2 }
+            PhyPreference.LE_CODED_S8 -> { if (!snapshot.leCodedSupported) return false; BluetoothDevice.PHY_LE_CODED_MASK to BluetoothDevice.PHY_OPTION_S8 }
+            PhyPreference.LE_HDT -> { if (snapshot.leHdtSupported != true) return false; (AndroidCapabilityProbe.hdtPhyMaskOrNull() ?: return false) to BluetoothDevice.PHY_OPTION_NO_PREFERRED }
+            PhyPreference.CONTROLLER_DEFAULT -> 0 to BluetoothDevice.PHY_OPTION_NO_PREFERRED
+        }
+        val gattServer = synchronized(this) { server } ?: return false
+        gattServer.setPreferredPhy(device, mask, mask, options)
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    @Synchronized
+    fun sendFrame(device: BluetoothDevice, frame: ByteArray) {
+        val peer = peers[device.address] ?: error("Peer is not connected")
+        check(peer.subscribed) { "Peer has not subscribed to TX notifications" }
+        val mtuLimit = peer.mtu - 3
+        val chunks = GattChunkCodec.fragment(frame, mtuLimit, nextTransferId++ and 0xFFFF)
+        val bytes = chunks.sumOf { it.size }
+        require(peer.queuedBytes + bytes <= maxQueuedBytesPerPeer) { "GATT notification queue is full" }
+        chunks.forEach { peer.notifications.addLast(it) }
+        peer.queuedBytes += bytes
+        pumpNotifications(peer)
+    }
+
+    @SuppressLint("MissingPermission")
+    @Synchronized
+    private fun pumpNotifications(peer: Peer) {
+        val gattServer = server ?: return
+        val characteristic = tx ?: return
+        if (!peer.subscribed || peer.notificationInFlight || peer.notifications.isEmpty()) return
+        if (Build.VERSION.SDK_INT < 33 && legacyNotificationInFlight) return
+        val value = peer.notifications.first()
+        val accepted = if (Build.VERSION.SDK_INT >= 33) {
+            gattServer.notifyCharacteristicChanged(peer.device, characteristic, peer.useIndications, value) == BluetoothStatusCodes.SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            characteristic.setValue(value)
+            @Suppress("DEPRECATION")
+            gattServer.notifyCharacteristicChanged(peer.device, characteristic, peer.useIndications)
+        }
+        if (accepted) {
+            peer.notificationInFlight = true
+            if (Build.VERSION.SDK_INT < 33) legacyNotificationInFlight = true
+        } else listener.onError("Android rejected GATT notification; queue retained")
+    }
+
+    @SuppressLint("MissingPermission")
+    private val callback = object : BluetoothGattServerCallback() {
+        @SuppressLint("MissingPermission")
+        override fun onServiceAdded(status: Int, service: android.bluetooth.BluetoothGattService) {
+            if (status == BluetoothGatt.GATT_SUCCESS && service.uuid == AndroidGattClient.SERVICE_UUID) {
+                try { startAdvertising() } catch (t: Throwable) { listener.onError("Could not start BLE advertising", t) }
+            } else if (status != BluetoothGatt.GATT_SUCCESS) {
+                listener.onError("Could not register BT-Fusion GATT service: $status")
+            }
+        }
+
+        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            synchronized(this@AndroidGattPeripheral) {
+                if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                    if (!peers.containsKey(device.address) && peers.size >= maxPeers) {
+                        server?.cancelConnection(device)
+                        listener.onError("GATT peer limit ($maxPeers) reached")
+                        return
+                    }
+                    peers.getOrPut(device.address) { Peer(device) }
+                    listener.onPeerConnected(device)
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        val snapshot = AndroidCapabilityProbe.inspect(appContext, adapter)
+                        when {
+                            snapshot.leHdtSupported == true && AndroidCapabilityProbe.hdtPhyMaskOrNull() != null -> requestPreferredPhy(device, PhyPreference.LE_HDT)
+                            snapshot.le2mSupported -> requestPreferredPhy(device, PhyPreference.LE_2M)
+                        }
+                    }
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    peers.remove(device.address)?.assembler?.clear()
+                    if (Build.VERSION.SDK_INT < 33 && legacyNotificationInFlight) legacyNotificationInFlight = false
+                    peers.values.forEach(::pumpNotifications)
+                    listener.onPeerDisconnected(device)
+                }
+            }
+        }
+
+        override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+            synchronized(this@AndroidGattPeripheral) { peers[device.address]?.mtu = mtu.coerceAtLeast(23) }
+        }
+
+        override fun onPhyUpdate(device: BluetoothDevice, txPhy: Int, rxPhy: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                val snapshot = AndroidCapabilityProbe.inspect(appContext, adapter).copy(
+                    activeTxPhy = txPhy, activeRxPhy = rxPhy, activeTransport = "GATT"
+                )
+                listener.onCapabilitiesChanged(device, snapshot)
+            }
+        }
+
+        override fun onCharacteristicWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            characteristic: BluetoothGattCharacteristic,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray,
+        ) {
+            val peer = synchronized(this@AndroidGattPeripheral) { peers[device.address] }
+            var status = BluetoothGatt.GATT_SUCCESS
+            if (characteristic.uuid != AndroidGattClient.RX_UUID || preparedWrite || offset != 0 || peer == null) {
+                status = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
+            } else {
+                try { peer.assembler.push(value)?.let { listener.onFrame(device, it) } }
+                catch (t: Throwable) { status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH; listener.onError("Invalid GATT frame fragment", t) }
+            }
+            if (responseNeeded) server?.sendResponse(device, requestId, status, 0, null)
+        }
+
+        override fun onDescriptorWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            descriptor: BluetoothGattDescriptor,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray,
+        ) {
+            var status = BluetoothGatt.GATT_SUCCESS
+            val enableNotify = value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+            val enableIndicate = value.contentEquals(BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)
+            val disable = value.contentEquals(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)
+            synchronized(this@AndroidGattPeripheral) {
+                val peer = peers[device.address]
+                if (descriptor.uuid != AndroidGattClient.CCCD_UUID || preparedWrite || offset != 0 || peer == null || (!enableNotify && !enableIndicate && !disable)) {
+                    status = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
+                } else {
+                    peer.subscribed = enableNotify || enableIndicate
+                    peer.useIndications = enableIndicate || disable
+                }
+            }
+            if (responseNeeded) server?.sendResponse(device, requestId, status, 0, null)
+            if (status == BluetoothGatt.GATT_SUCCESS && (enableNotify || enableIndicate)) synchronized(this@AndroidGattPeripheral) { peers[device.address]?.let(::pumpNotifications) }
+        }
+
+        override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+            synchronized(this@AndroidGattPeripheral) {
+                if (Build.VERSION.SDK_INT < 33) legacyNotificationInFlight = false
+                val peer = peers[device.address] ?: run { peers.values.forEach(::pumpNotifications); return }
+                peer.notificationInFlight = false
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    if (peer.notifications.isNotEmpty()) peer.queuedBytes -= peer.notifications.removeFirst().size
+                } else {
+                    peer.notifications.clear()
+                    peer.queuedBytes = 0
+                    listener.onError("GATT notification failed: $status; queued transfer fragments discarded")
+                }
+                peers.values.forEach(::pumpNotifications)
+            }
+        }
+    }
+
+    private val advertiseCallback = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+            synchronized(this@AndroidGattPeripheral) { advertising = true }
+        }
+        override fun onStartFailure(errorCode: Int) {
+            listener.onError("BLE advertising failed: $errorCode")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    @Synchronized
+    override fun close() {
+        if (advertising) advertiser?.stopAdvertising(advertiseCallback)
+        advertising = false
+        advertiser = null
+        peers.values.forEach { it.assembler.clear(); it.notifications.clear() }
+        peers.clear()
+        server?.clearServices()
+        server?.close()
+        server = null
+        tx = null
+    }
+
+    private fun checkPermission(permission: String) {
+        if (Build.VERSION.SDK_INT >= 31 && appContext.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("Host app must request $permission at runtime")
+        }
+    }
+}

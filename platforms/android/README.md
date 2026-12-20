@@ -1,0 +1,76 @@
+# BT-Fusion Android adapter
+
+This is the first Android platform adapter for the transport-independent Rust core. The core remains Rust; a small Kotlin/Android layer is used here because Android's Bluetooth transports are surfaced through framework classes and asynchronous callbacks.
+
+## Implemented adapter surface
+
+- BLE service discovery scan filtered to the BT-Fusion service UUID.
+- GATT central/client: connect, service discovery, ATT MTU request, negotiated MTU tracking, notifications/indications subscription, ordered Write Requests, frame chunking and reassembly.
+- GATT peripheral/server: register the matching service, advertise it, accept writes, reassemble frames and send notifications/indications to connected peers.
+- Secure-by-default GATT characteristics: encrypted access is required unless the host explicitly opts out when constructing `AndroidGattPeripheral`.
+- LE PHY preference requests for 2M and Coded PHY, plus an HDT request path when the running Android framework exposes a positive HDT capability report and the HDT mask.
+- Actual active TX/RX PHY values are reported only from Android's PHY callbacks. A requested PHY is not reported as active.
+- Secure LE L2CAP CoC client and server. Server PSM is exposed to the caller and must be conveyed to the peer over a separate BT-Fusion control channel or another trusted pairing mechanism.
+- Secure Classic RFCOMM client and server.
+- BTF2 stream framing for CoC/RFCOMM and bounded GATT fragment reassembly.
+
+## GATT service UUIDs
+
+- Service: `f7b10000-7b3a-4d5e-9c2a-5e7c3b5a0001`
+- RX characteristic (central writes): `f7b10001-7b3a-4d5e-9c2a-5e7c3b5a0001`
+- TX characteristic (central subscribes): `f7b10002-7b3a-4d5e-9c2a-5e7c3b5a0001`
+- CCCD: standard `0x2902`
+
+Both BT-Fusion peers must implement this same service for the custom GATT transport. The default delivery mode is ATT indication (confirmed by the ATT peer); `LOW_LATENCY_NOTIFICATION` is an optional mode with lower protocol overhead but no ATT-level confirmation for each value. Both peers must select a matching mode.
+
+The GATT envelope is exactly compatible with `src/transport.rs`: 8-byte header (`0xB7`, envelope version 1, little-endian transfer id, little-endian chunk index and count), followed by frame bytes. It uses the negotiated ATT characteristic value limit (`ATT MTU - 3`) and does not assume 244 bytes.
+
+## Usage outline
+
+The host application must request runtime permissions before calling the adapter:
+
+- Android 12/API 31+: `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` for the operations used.
+- Android 11/API 30 and lower: legacy Bluetooth permissions plus fine location at runtime for BLE scanning.
+
+`AndroidDeviceDiscovery` finds BT-Fusion peripherals. Connect with `AndroidGattClient`; expose your device with `AndroidGattPeripheral`. `AndroidL2capServer.listen()` returns a dynamic PSM. Exchange that PSM with the peer over GATT/control channel, then call `AndroidL2capServer.connect()` from the initiating device. RFCOMM uses the BT-Fusion service UUID and secure RFCOMM sockets.
+
+Call blocking `connect()` methods for L2CAP CoC and RFCOMM from a worker thread, never from the Android main/UI thread. Socket `sendFrame()` may block and must also run on a worker thread. GATT `sendFrame()` enqueues asynchronously and applies a bounded queue. Bulk-lane frames automatically request Android's high-connection-priority mode for the active burst; the client requests balanced priority again when its write queue drains. Both calls are hints and the stack/controller may decline or constrain them.
+
+All received values are complete BTF2 wire frames after adapter-level reassembly. Pass them into the Rust `BtFusionReceiver::push_wire_frame`; its CRC and protocol validation remain authoritative. Feed `BtFusionEngine::next_wire_frames` output to the selected adapter's `sendFrame` method.
+
+## Capability semantics and limits
+
+`AndroidCapabilityProbe` reports the capabilities exposed by the running Android framework/controller. An unavailable reflective API is reported as `null` (unknown), not `false` or inferred from a Bluetooth version label. Android does not expose every controller feature to third-party apps. For example, connection interval and some controller/link-layer parameters may remain unknown.
+
+`requestPreferredPhy` and Android's `setPreferredPhy` are preference requests. Only `onPhyRead` / `onPhyUpdate` callbacks provide active PHY values. The current HDT request is attempted only if the runtime exposes a positive HDT-support method and the HDT mask field. The adapter does not bypass the Android Bluetooth stack, alter controller firmware, or implement HDT over unsupported radios.
+
+The app-level code cannot directly control Data Length Extension negotiation, link-layer packet aggregation, retransmission policy, or the low-level HDT scheduler. These remain controller/host-stack responsibilities. The adapter requests/observes public settings and uses the resulting limits.
+
+For GATT, the default mode uses acknowledged Write Requests in the client-to-server direction and indications in the server-to-client direction. `LOW_LATENCY_NOTIFICATION` is optional; reliable bulk transfer should include protocol-level acknowledgement/resume at the BT-Fusion layer before relying on notification mode. CoC/RFCOMM are byte streams and use the BTF2 length field for record framing.
+
+CRC-32 is for accidental corruption detection only. Secure L2CAP CoC and RFCOMM APIs request authenticated/encrypted sockets. GATT defaults to encrypted characteristic/CCCD access (pairing may be required); the end-to-end application must still add reviewed authenticated session protection before treating the protocol as secure against malicious peers.
+
+## Build configuration and outputs
+
+- Compile SDK: Android 17 / API 37.
+- Android Gradle Plugin: 9.6.0; Gradle: 9.9.3; JDK: 17; Kotlin Gradle Plugin: 2.5.0.
+- Minimum Android API: 26 (Android 8.0).
+- This module is an **Android library**, not an application. `assembleDebug` and `assembleRelease` produce AARs; they do not produce an installable APK.
+
+From the repository root, with Android SDK platform 37, Build Tools 37.0.0, JDK 17 and Gradle 9.9.3 installed:
+
+```sh
+gradle --no-daemon -p platforms/android \
+  :android-adapter:testDebugUnitTest \
+  :android-adapter:lintDebug \
+  :android-adapter:assembleDebug \
+  :android-adapter:assembleRelease
+```
+
+The Android CI workflow runs these same tasks and uploads the debug/release AARs and test/lint reports as the `bt-fusion-android-build` artifact.
+
+## Validation status
+
+- Pure Kotlin GATT chunking/assembler and BTF2 stream framer compile with `kotlinc`; smoke checks pass at ATT MTUs 23, 64, 185, 247 and 517, including out-of-order assembly, duplicate/conflict handling, expiry, stream short reads and oversized-frame rejection.
+- The Android API-bound Gradle build and physical-device tests have **not** run in this environment. Android SDK and Gradle are not installed, and outbound dependency downloads are unavailable.
+- `src/` Rust core still requires `cargo test`/Clippy in Rust-enabled CI. The Android adapter does not yet include the JNI bridge that directly owns the Rust engine; the host application passes complete wire frames across the adapter boundary to the Rust receiver/sender.
