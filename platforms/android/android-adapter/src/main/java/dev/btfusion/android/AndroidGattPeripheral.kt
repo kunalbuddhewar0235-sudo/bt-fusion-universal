@@ -144,7 +144,7 @@ class AndroidGattPeripheral(
             PhyPreference.LE_2M -> { if (!snapshot.le2mSupported) return false; BluetoothDevice.PHY_LE_2M_MASK to BluetoothDevice.PHY_OPTION_NO_PREFERRED }
             PhyPreference.LE_CODED_S2 -> { if (!snapshot.leCodedSupported) return false; BluetoothDevice.PHY_LE_CODED_MASK to BluetoothDevice.PHY_OPTION_S2 }
             PhyPreference.LE_CODED_S8 -> { if (!snapshot.leCodedSupported) return false; BluetoothDevice.PHY_LE_CODED_MASK to BluetoothDevice.PHY_OPTION_S8 }
-            PhyPreference.LE_HDT -> { if (!peerSupportsHdt || snapshot.leHdtSupported != true) return false; (AndroidCapabilityProbe.hdtPhyMaskOrNull() ?: return false) to BluetoothDevice.PHY_OPTION_NO_PREFERRED }
+            PhyPreference.LE_HDT -> { if (!canRequestLeHdt(snapshot.leHdtSupported, peerSupportsHdt)) return false; (AndroidCapabilityProbe.hdtPhyMaskOrNull() ?: return false) to BluetoothDevice.PHY_OPTION_NO_PREFERRED }
             PhyPreference.CONTROLLER_DEFAULT -> 0 to BluetoothDevice.PHY_OPTION_NO_PREFERRED
         }
         val gattServer = synchronized(this) { server } ?: return false
