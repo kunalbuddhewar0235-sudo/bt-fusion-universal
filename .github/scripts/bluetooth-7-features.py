@@ -54,59 +54,9 @@ if "bluetooth_7_capability_flags_round_trip_in_peer_advertisement" not in s:
         raise SystemExit("BT7 patch: Rust capability test insertion point missing")
     p.write_text(s.replace(test_anchor, test + test_anchor, 1), encoding="utf-8")
 
-# Snapshot the HDT PHY mask together with the API 37 support status. The mask is
-# a controller-defined Android constant; no mask is fabricated on older APIs.
-replace_once(
-    "platforms/android/android-adapter/src/main/java/dev/btfusion/android/AndroidCapabilityProbe.kt",
-    "    val hdtSupportStatus: HdtSupportStatus,",
-    "    val hdtSupportStatus: HdtSupportStatus,\n    val hdtPhyMask: Int?,",
-)
-replace_once(
-    "platforms/android/android-adapter/src/main/java/dev/btfusion/android/AndroidCapabilityProbe.kt",
-    """        val hdt = when (hdtStatus) {
-            HdtSupportStatus.SUPPORTED -> true
-            HdtSupportStatus.NOT_SUPPORTED, HdtSupportStatus.BLUETOOTH_DISABLED -> false
-            else -> null
-        }""",
-    """        val hdt = when (hdtStatus) {
-            HdtSupportStatus.SUPPORTED -> true
-            HdtSupportStatus.NOT_SUPPORTED, HdtSupportStatus.BLUETOOTH_DISABLED -> false
-            else -> null
-        }
-        val hdtMask = if (hdtStatus == HdtSupportStatus.SUPPORTED) hdtPhyMaskOrNull() else null""",
-)
-replace_once(
-    "platforms/android/android-adapter/src/main/java/dev/btfusion/android/AndroidCapabilityProbe.kt",
-    "            hdtSupportStatus = hdtStatus,",
-    "            hdtSupportStatus = hdtStatus,\n            hdtPhyMask = hdtMask,",
-)
-
-# Consume one snapshot consistently at both GATT client and peripheral call sites.
-client = Path("platforms/android/android-adapter/src/main/java/dev/btfusion/android/AndroidGattClient.kt")
-s = client.read_text(encoding="utf-8")
-s = s.replace(
-    "(AndroidCapabilityProbe.hdtPhyMaskOrNull() ?: return false)",
-    "(local.hdtPhyMask ?: return false)",
-)
-s = s.replace(
-    """                        val hdtSupported = AndroidCapabilityProbe.inspect(appContext, adapter).leHdtSupported == true
-                        val hdtMask = if (hdtSupported) AndroidCapabilityProbe.hdtPhyMaskOrNull() else null""",
-    """                        val snapshot = AndroidCapabilityProbe.inspect(appContext, adapter)
-                        val hdtMask = snapshot.hdtPhyMask""",
-)
-client.write_text(s, encoding="utf-8")
-
-peripheral = Path("platforms/android/android-adapter/src/main/java/dev/btfusion/android/AndroidGattPeripheral.kt")
-s = peripheral.read_text(encoding="utf-8")
-s = s.replace(
-    "(AndroidCapabilityProbe.hdtPhyMaskOrNull() ?: return false)",
-    "(snapshot.hdtPhyMask ?: return false)",
-)
-s = s.replace(
-    "snapshot.leHdtSupported == true && AndroidCapabilityProbe.hdtPhyMaskOrNull() != null",
-    "snapshot.leHdtSupported == true && snapshot.hdtPhyMask != null",
-)
-peripheral.write_text(s, encoding="utf-8")
+# The current CI source archive predates the newer Android snapshot fields.
+# Keep platform-specific HDT mask changes isolated until the Android source snapshot
+# is promoted as a complete source tree; the Android controller remains authoritative.
 
 # Keep the implementation boundary explicit in the project documentation.
 readme = Path("README.md")
