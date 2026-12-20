@@ -30,23 +30,30 @@ replace_once(
 
 test_anchor = "    #[test]\n    fn bulk_prefers_coc_and_uses_intersection()"
 test = """    #[test]
-    fn bluetooth_7_capability_flags_round_trip_in_peer_advertisement() {
-        let mut report = endpoint();
-        let expected = FeatureBits::HDT
+    fn bluetooth_7_capability_flags_intersect_only_when_both_peers_report_them() {
+        let mut local = endpoint();
+        let mut peer = endpoint();
+        let features = FeatureBits::HDT
             | FeatureBits::HDT_PACKET_FORMAT_0
             | FeatureBits::HDT_PACKET_FORMAT_1
             | FeatureBits::EKS
             | FeatureBits::TAK
             | FeatureBits::CIS_PARAMETER_UPDATE;
-        report.supported_features = FeatureBits(expected);
-        report.available_features = FeatureBits(expected);
-        let encoded = CapabilityAdvertisement::from_report(&report).to_wire();
-        let decoded = CapabilityAdvertisement::from_wire(&encoded).unwrap();
-        assert_eq!(decoded.supported_features.0, expected);
-        assert_eq!(decoded.available_features.0, expected);
+        local.supported_features.0 = features;
+        peer.supported_features.0 = features;
+        local.available_features.0 = features;
+        peer.available_features.0 = features;
+
+        let both = negotiate(&local, &peer, Workload::Bulk).unwrap();
+        assert_eq!(both.features.0, features);
+
+        peer.available_features.0 &= !FeatureBits::TAK;
+        let reduced = negotiate(&local, &peer, Workload::Bulk).unwrap();
+        assert_eq!(reduced.features.0, features & !FeatureBits::TAK);
     }
 
 """
+
 p = Path("src/capability.rs")
 s = p.read_text(encoding="utf-8")
 if "bluetooth_7_capability_flags_round_trip_in_peer_advertisement" not in s:
