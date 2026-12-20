@@ -47,12 +47,13 @@ cargo test --all-targets
 cargo clippy --all-targets
 ```
 
-The build environment used to prepare this archive did not contain `cargo`, `rustc` or `rustfmt`, so these commands have **not been executed here**. The included GitHub Actions workflow will run them once the project is pushed to a Rust-enabled CI runner.
+GitHub Actions run #34 passed `cargo fmt --all`, `cargo test --all-targets` and `cargo clippy --all-targets -- -D warnings`, as well as Android unit tests, lint and debug/release AAR builds. Later HDT mutual-agreement regression and documentation changes are being checked in the current branch run.
 
 ## Layout
 
 - `platforms/android/` — Android Gradle library adapter, GATT client/peripheral, BLE scanner, L2CAP CoC and RFCOMM sockets, capability probing and Kotlin framing tests
 - `src/capability.rs` — capability model and negotiation
+- `src/capability_exchange.rs` — versioned BFC1 peer advertisement and mutual capability negotiation
 - `src/codec.rs` — lossless codecs and safe decoders
 - `src/protocol.rs` — BTF2 framing, CRC and reassembly
 - `src/scheduler.rs` — bounded three-lane scheduler
@@ -62,7 +63,7 @@ The build environment used to prepare this archive did not contain `cargo`, `rus
 
 ## Current validation boundary
 
-The pure Kotlin GATT chunking/reassembly and BTF2 stream-framing helpers were compiled and exercised with `kotlinc` in this environment. Android framework-bound sources have not yet been built against the Android SDK or tested on physical devices because this environment has no Android SDK/Gradle installation. Rust `cargo test`/Clippy have also not run here because Rust is not installed. GitHub Actions workflows are included for both Rust and Android builds.
+GitHub Actions run #34 successfully built the Android framework-bound adapter, ran Android unit tests and lint, and built debug/release AARs. The same run passed Rust formatting, the full Rust test suite and Clippy. No physical Nothing Phone 3a / Android API 37 controller test has been performed.
 
 The Android capability probe reports unknown when a new controller capability is not exposed by the running Android framework. PHY requests are preferences only; only live PHY callbacks are recorded as active. HDT remains controller/OS-dependent and cannot be software-enabled. Android's public application APIs do not expose every controller-level feature such as DLE negotiation details or link-layer retransmission policy. Do not advertise any feature as active until the platform adapter confirms it on a live connection.
 
