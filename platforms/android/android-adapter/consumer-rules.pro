@@ -1,4 +1,2 @@
-# Preserve the JNI method names used by the Rust-exported symbol names.
--keepclasseswithmembernames class dev.btfusion.android.JniRustCoreFrameBridge {
-    native <methods>;
-}
+# Preserve the JNI class name and native method names used by Rust-exported symbols.
+-keep class dev.btfusion.android.JniRustCoreFrameBridge { *; }
