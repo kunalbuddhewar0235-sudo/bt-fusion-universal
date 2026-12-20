@@ -32,6 +32,9 @@ jobs:
       - name: Apply archived-source CI fixes
         run: python3 .github/scripts/ci-source-fix.py
 
+      - name: Apply Bluetooth 7.0 capability improvements
+        run: python3 .github/scripts/bluetooth-7-features.py
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
