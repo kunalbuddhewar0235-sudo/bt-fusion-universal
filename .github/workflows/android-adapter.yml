@@ -1,0 +1,49 @@
+name: Android Adapter CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore source snapshot
+        run: |
+          cat .source/part-*.b64 > /tmp/bt-fusion.tar.gz.b64
+          base64 --decode /tmp/bt-fusion.tar.gz.b64 > /tmp/bt-fusion.tar.gz
+          tar -xzf /tmp/bt-fusion.tar.gz
+          cp -a bt-fusion-universal/. .
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK 37
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platforms;android-37" "build-tools;37.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.9.3'
+      - name: Rust checks
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo test --all-targets
+      - run: cargo clippy --all-targets -- -D warnings
+      - name: Android tests, lint and AAR builds
+        run: gradle --no-daemon --stacktrace -p platforms/android :android-adapter:testDebugUnitTest :android-adapter:lintDebug :android-adapter:assembleDebug :android-adapter:assembleRelease
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bt-fusion-android-build
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            platforms/android/android-adapter/build/outputs/aar/*.aar
+            platforms/android/android-adapter/build/reports/**
+            platforms/android/android-adapter/build/test-results/**
