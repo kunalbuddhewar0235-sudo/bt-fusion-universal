@@ -8,7 +8,7 @@ This is the first Android platform adapter for the transport-independent Rust co
 - GATT central/client: connect, service discovery, ATT MTU request, negotiated MTU tracking, notifications/indications subscription, ordered Write Requests, frame chunking and reassembly.
 - GATT peripheral/server: register the matching service, advertise it, accept writes, reassemble frames and send notifications/indications to connected peers.
 - Secure-by-default GATT characteristics: encrypted access is required unless the host explicitly opts out when constructing `AndroidGattPeripheral`.
-- LE PHY preference requests for 2M and Coded PHY, plus an HDT request path when the running Android framework exposes a positive HDT capability report and the HDT mask.
+- LE PHY preference requests for 2M and Coded PHY, plus an HDT request path gated on both positive local API 37 controller support and explicit peer agreement from Rust capability negotiation.
 - Actual active TX/RX PHY values are reported only from Android's PHY callbacks. A requested PHY is not reported as active.
 - Secure LE L2CAP CoC client and server. Server PSM is exposed to the caller and must be conveyed to the peer over a separate BT-Fusion control channel or another trusted pairing mechanism.
 - Secure Classic RFCOMM client and server.
@@ -38,6 +38,14 @@ Call blocking `connect()` methods for L2CAP CoC and RFCOMM from a worker thread,
 
 All received values are complete BTF2 wire frames after adapter-level reassembly. Pass them into the Rust `BtFusionReceiver::push_wire_frame`; its CRC and protocol validation remain authoritative. Feed `BtFusionEngine::next_wire_frames` output to the selected adapter's `sendFrame` method.
 
+### Bluetooth 7 capability handshake
+
+For each connection, create a Rust `CapabilityExchange` with that connection's stream ID and a local `CapabilityReport`. Send `local_advertisement_wire(sequence)` in both directions as a BTF2 Control/Raw frame. Pass each received complete BTF2 frame to `accept_peer_frame`; GATT callers use `AndroidGattClient.Listener.onFrame` / `AndroidGattPeripheral.Listener.onFrame` after adapter reassembly. Both peers must send their own hello before either side has a negotiated profile.
+
+Only set local HDT supported/available fields when `AndroidCapabilityProbe.inspect(...).leHdtSupported == true` and the reflectively discovered `PHY_LE_HDT_MASK` exists. Do not infer EKS, TAK, IPU or HDT packet-format support from the Bluetooth version or from HDT support alone; keep those fields unknown until a platform source reports them. After both peers negotiate, request HDT with `requestPreferredPhy(LE_HDT, peerSupportsHdt = true)` only when the negotiated feature intersection includes HDT. Both GATT central and peripheral methods independently re-check local support and peer agreement. The callback-reported active PHY remains authoritative.
+
+The BFC1 exchange negotiates metadata only. It does not authenticate the remote peer or carry EKS/TAK material; Bluetooth link encryption and any required reviewed end-to-end authentication remain separate. The Android adapter exposes transport callbacks but does not yet include the JNI implementation that automatically constructs and owns the Rust `CapabilityExchange`; the host application's Rust bridge must perform that connection-scoped exchange.
+
 ## Capability semantics and limits
 
 `AndroidCapabilityProbe` reports the capabilities exposed by the running Android framework/controller. An unavailable reflective API is reported as `null` (unknown), not `false` or inferred from a Bluetooth version label. Android does not expose every controller feature to third-party apps. For example, connection interval and some controller/link-layer parameters may remain unknown.
@@ -57,7 +65,7 @@ CRC-32 is for accidental corruption detection only. Secure L2CAP CoC and RFCOMM 
 - Minimum Android API: 26 (Android 8.0).
 - This module is an **Android library**, not an application. `assembleDebug` and `assembleRelease` produce AARs; they do not produce an installable APK.
 
-From the repository root, with Android SDK platform 37, Build Tools 37.0.0, JDK 17 and Gradle 9.9.3 installed:
+From the repository root, with Android SDK platform 36, Build Tools 36.0.0, JDK 17 and Gradle 9.8.1 installed:
 
 ```sh
 gradle --no-daemon -p platforms/android \
@@ -72,5 +80,6 @@ The Android CI workflow runs these same tasks and uploads the debug/release AARs
 ## Validation status
 
 - Pure Kotlin GATT chunking/assembler and BTF2 stream framer compile with `kotlinc`; smoke checks pass at ATT MTUs 23, 64, 185, 247 and 517, including out-of-order assembly, duplicate/conflict handling, expiry, stream short reads and oversized-frame rejection.
-- The Android API-bound Gradle build and physical-device tests have **not** run in this environment. Android SDK and Gradle are not installed, and outbound dependency downloads are unavailable.
-- `src/` Rust core still requires `cargo test`/Clippy in Rust-enabled CI. The Android adapter does not yet include the JNI bridge that directly owns the Rust engine; the host application passes complete wire frames across the adapter boundary to the Rust receiver/sender.
+- GitHub Actions run #34 passed on commit `8f8bdcddce19868e6c9a5c8956c3909a322697cc`: Rust formatting/tests/Clippy, Android unit tests, lint, and debug/release AAR builds all succeeded.
+- No physical Nothing Phone 3a / API 37 controller run has been performed. The build validates the reflective API path and tests status mapping, not real HDT controller support or activation.
+- The Android adapter does not yet include the JNI bridge that automatically owns the Rust engine and `CapabilityExchange`; the host application still connects complete wire frames to the Rust receiver/exchange/sender.
