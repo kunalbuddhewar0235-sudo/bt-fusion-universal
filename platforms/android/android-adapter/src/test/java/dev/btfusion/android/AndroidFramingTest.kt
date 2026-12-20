@@ -20,6 +20,13 @@ class AndroidFramingTest {
         assertNull(mapLeHdtSupportStatus(null))
     }
 
+    @Test fun hdtRequestRequiresPositiveLocalSupportAndPeerAgreement() {
+        assertFalse(canRequestLeHdt(null, true))
+        assertFalse(canRequestLeHdt(false, true))
+        assertFalse(canRequestLeHdt(true, false))
+        assertTrue(canRequestLeHdt(true, true))
+    }
+
     @Test fun gattChunksRoundTripAtCommonAttMtusOutOfOrder() {
         val source = ByteArray(64 * 1024) { ((it * 31) and 0xFF).toByte() }
         for (mtu in listOf(23, 64, 185, 247, 517)) {
