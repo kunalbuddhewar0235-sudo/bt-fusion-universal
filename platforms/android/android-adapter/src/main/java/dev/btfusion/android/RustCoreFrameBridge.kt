@@ -378,6 +378,10 @@ class RustGattPeripheralSessions(
     @Synchronized
     fun connectedPeerCount(): Int = devices.size
 
+    override fun onError(message: String, cause: Throwable?) {
+        listener.onError(message, cause)
+    }
+
     @Synchronized
     override fun close() {
         if (closed) return
