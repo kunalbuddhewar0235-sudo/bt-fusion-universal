@@ -133,6 +133,7 @@ pub struct RustBridgeSession {
     sender: BtFusionEngine,
     receiver: BtFusionReceiver,
     pending_outgoing: VecDeque<Vec<u8>>,
+    next_hello_sequence: u32,
     incoming: VecDeque<BridgeMessage>,
     incoming_bytes: usize,
 }
@@ -159,6 +160,7 @@ impl RustBridgeSession {
             sender: BtFusionEngine::new(stream_id, Default::default()),
             receiver: BtFusionReceiver::default(),
             pending_outgoing,
+            next_hello_sequence: 1,
             incoming: VecDeque::new(),
             incoming_bytes: 0,
         })
@@ -174,6 +176,28 @@ impl RustBridgeSession {
 
     pub fn local_capabilities(&self) -> &CapabilityReport {
         self.exchange.local_report()
+    }
+
+    /// Refresh controller/link facts after Android reports a new MTU or active PHY.
+    /// A fresh local advertisement is appended after already-framed outgoing data so
+    /// the peer observes the same wire order as this session's transport queue.
+    pub fn update_runtime_config(
+        &mut self,
+        config: AndroidGattBridgeConfig,
+    ) -> Result<(), BridgeError> {
+        if self.pending_outgoing.len() >= MAX_OUTGOING_FRAMES {
+            return Err(BridgeError("outgoing frame queue is full; retry the capability refresh".into()));
+        }
+        self.exchange
+            .update_local_report(config.capability_report())
+            .map_err(|error| BridgeError(format!("could not refresh local capability report: {error}")))?;
+        self.negotiated = self.exchange.negotiated().cloned();
+        let hello = self.exchange
+            .local_advertisement_wire(self.next_hello_sequence)
+            .map_err(|error| BridgeError(format!("could not encode refreshed capability hello: {error}")))?;
+        self.next_hello_sequence = self.next_hello_sequence.wrapping_add(1);
+        self.pending_outgoing.push_back(hello);
+        Ok(())
     }
 
     /// Queue one application payload. RAW and LZ4 are negotiated conservatively.
