@@ -33,6 +33,8 @@ class AndroidGattPeripheral(
         fun onPeerConnected(device: BluetoothDevice)
         fun onFrame(device: BluetoothDevice, frame: ByteArray)
         fun onPeerDisconnected(device: BluetoothDevice)
+        /** Called when a previously subscribed peer disables its CCCD. */
+        fun onPeerNotReady(device: BluetoothDevice) {}
         /** Called after the peer enables CCCD notifications/indications; outbound frames are now accepted. */
         fun onPeerReady(device: BluetoothDevice, capabilities: AndroidCapabilitySnapshot, negotiatedAttMtu: Int) {}
         /** Called when this peer's acknowledged indication/notification queue becomes empty. */
@@ -341,6 +343,7 @@ class AndroidGattPeripheral(
             val enableNotify = value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
             val enableIndicate = value.contentEquals(BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)
             val disable = value.contentEquals(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)
+            var peerBecameNotReady = false
             val readyInfo = synchronized(this@AndroidGattPeripheral) {
                 val peer = peers[device.address]
                 if (descriptor.uuid != AndroidGattClient.CCCD_UUID || preparedWrite || offset != 0 || peer == null || (!enableNotify && !enableIndicate && !disable)) {
@@ -350,6 +353,7 @@ class AndroidGattPeripheral(
                     val wasSubscribed = peer.subscribed
                     peer.subscribed = enableNotify || enableIndicate
                     peer.useIndications = enableIndicate || disable
+                    peerBecameNotReady = wasSubscribed && disable
                     if ((enableNotify || enableIndicate) && !wasSubscribed) {
                         val snapshot = AndroidCapabilityProbe.inspect(appContext, adapter).copy(
                             activeTxPhy = peer.activeTxPhy,
@@ -361,6 +365,7 @@ class AndroidGattPeripheral(
                 }
             }
             if (responseNeeded) server?.sendResponse(device, requestId, status, 0, null)
+            if (status == BluetoothGatt.GATT_SUCCESS && peerBecameNotReady) listener.onPeerNotReady(device)
             if (status == BluetoothGatt.GATT_SUCCESS && readyInfo != null) {
                 listener.onPeerReady(readyInfo.first, readyInfo.second, readyInfo.third)
             }
