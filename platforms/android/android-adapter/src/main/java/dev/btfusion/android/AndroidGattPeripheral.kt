@@ -300,19 +300,26 @@ class AndroidGattPeripheral(
             offset: Int,
             value: ByteArray,
         ) {
-            val peer = synchronized(this@AndroidGattPeripheral) { peers[device.address] }
-            var status = BluetoothGatt.GATT_SUCCESS
-            var completeFrame: ByteArray? = null
-            if (characteristic.uuid != AndroidGattClient.RX_UUID || preparedWrite || offset != 0 || peer == null) {
-                status = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
-            } else {
-                try { completeFrame = peer.assembler.push(value) }
-                catch (t: Throwable) { status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH; listener.onError("Invalid GATT frame fragment", t) }
+            var assemblyError: Throwable? = null
+            val writeResult = synchronized(this@AndroidGattPeripheral) {
+                val peer = peers[device.address]
+                if (characteristic.uuid != AndroidGattClient.RX_UUID || preparedWrite || offset != 0 || peer == null) {
+                    BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED to null
+                } else {
+                    try {
+                        BluetoothGatt.GATT_SUCCESS to peer.assembler.push(value)
+                    } catch (t: Throwable) {
+                        assemblyError = t
+                        BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH to null
+                    }
+                }
             }
+            val status = writeResult.first
             // Complete the ATT Write Request before the Rust session schedules a response
             // indication. This keeps the GATT transaction ordered on the shared bearer.
             if (responseNeeded) server?.sendResponse(device, requestId, status, 0, null)
-            if (status == BluetoothGatt.GATT_SUCCESS) completeFrame?.let { listener.onFrame(device, it) }
+            assemblyError?.let { listener.onError("Invalid GATT frame fragment", it) }
+            if (status == BluetoothGatt.GATT_SUCCESS) writeResult.second?.let { listener.onFrame(device, it) }
         }
 
         override fun onDescriptorWriteRequest(
@@ -355,6 +362,7 @@ class AndroidGattPeripheral(
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+            var notificationError: String? = null
             val queueDrained = synchronized(this@AndroidGattPeripheral) {
                 if (Build.VERSION.SDK_INT < 33) legacyNotificationInFlight = false
                 val peer = peers[device.address]
@@ -368,12 +376,13 @@ class AndroidGattPeripheral(
                     } else {
                         peer.notifications.clear()
                         peer.queuedBytes = 0
-                        listener.onError("GATT notification failed: $status; queued transfer fragments discarded")
+                        notificationError = "GATT notification failed: $status; queued transfer fragments discarded"
                     }
                     peers.values.forEach(::pumpNotifications)
                     status == BluetoothGatt.GATT_SUCCESS && peer.subscribed && peer.notifications.isEmpty()
                 }
             }
+            notificationError?.let(listener::onError)
             if (queueDrained) listener.onWriteQueueDrained(device)
         }
     }
