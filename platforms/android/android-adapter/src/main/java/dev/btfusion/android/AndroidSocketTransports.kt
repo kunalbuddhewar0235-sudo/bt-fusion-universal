@@ -150,13 +150,24 @@ class AndroidL2capServer private constructor(
         }
 
         @SuppressLint("MissingPermission", "NewApi")
-        fun connect(context: Context, device: BluetoothDevice, psm: Int, listener: AndroidSocketListener): AndroidFramedSocketTransport {
+        fun connect(
+            context: Context,
+            device: BluetoothDevice,
+            psm: Int,
+            listener: AndroidSocketListener,
+            autoStartReader: Boolean = true,
+        ): AndroidFramedSocketTransport {
             checkConnectPermission(context)
             check(Build.VERSION.SDK_INT >= 29) { "LE L2CAP CoC requires Android API 29+" }
             require(psm in 1..0xFFFF) { "Invalid L2CAP PSM" }
             val socket = device.createL2capChannel(psm)
-            try { socket.connect(); return AndroidFramedSocketTransport(socket, listener) }
-            catch (t: Throwable) { socket.close(); throw t }
+            try {
+                socket.connect()
+                return AndroidFramedSocketTransport(socket, listener, autoStartReader = autoStartReader)
+            } catch (t: Throwable) {
+                socket.close()
+                throw t
+            }
         }
     }
 }
@@ -224,11 +235,21 @@ class AndroidRfcommServer private constructor(
         }
 
         @SuppressLint("MissingPermission", "NewApi")
-        fun connect(context: Context, device: BluetoothDevice, listener: AndroidSocketListener): AndroidFramedSocketTransport {
+        fun connect(
+            context: Context,
+            device: BluetoothDevice,
+            listener: AndroidSocketListener,
+            autoStartReader: Boolean = true,
+        ): AndroidFramedSocketTransport {
             checkConnectPermission(context)
             val socket = device.createRfcommSocketToServiceRecord(AndroidGattClient.SERVICE_UUID)
-            try { socket.connect(); return AndroidFramedSocketTransport(socket, listener) }
-            catch (t: Throwable) { socket.close(); throw t }
+            try {
+                socket.connect()
+                return AndroidFramedSocketTransport(socket, listener, autoStartReader = autoStartReader)
+            } catch (t: Throwable) {
+                socket.close()
+                throw t
+            }
         }
     }
 }
