@@ -84,13 +84,50 @@ The Android Gradle pre-build task installs the Rust Android target when needed, 
 - Pure Kotlin GATT chunking/assembler and BTF2 stream framer compile with `kotlinc`; smoke checks pass at ATT MTUs 23, 64, 185, 247 and 517, including out-of-order assembly, duplicate/conflict handling, expiry, stream short reads and oversized-frame rejection.
 - GitHub Actions run #34 passed on commit `8f8bdcddce19868e6c9a5c8956c3909a322697cc`: Rust formatting/tests/Clippy, Android unit tests, lint, and debug/release AAR builds all succeeded. The additional local/peer HDT gate regression is included in the latest branch validation run.
 - No physical Nothing Phone 3a / API 37 controller run has been performed. The build validates the reflective API path and tests status mapping, not real HDT controller support or activation.
-- Rust bridge tests cover symmetric BFC1 negotiation, application data only after negotiation, message transfer, conservative HDT intersection, and non-inference of unexposed Bluetooth 7 features.
+- Rust bridge tests cover symmetric BFC1 negotiation, application data only after negotiation, message transfer, conservative HDT intersection, non-inference of unexposed Bluetooth 7 features, foreign-stream rejection, and live ATT-MTU/active-PHY capability refresh.
 - The JNI bridge is packaged for arm64-v8a; no physical Nothing Phone 3a / Android API 37 radio/controller test has yet been performed.
 
 
-### Native Rust session bridge
+### Managed Rust-backed GATT client session (recommended)
 
-Create the bridge only after the GATT service is ready. Both endpoints must use the same connection-scoped streamId so the BFC1 hello frames belong to the same BTF2 stream.
+For a GATT-central connection, `RustGattClientSession` removes the manual callback/pump wiring. It creates the JNI-backed Rust session after the Android GATT service is ready, sends the local BFC1 hello, forwards complete incoming frames to Rust, sends Rust-generated frames, and delivers decoded application messages to the host listener.
+
+~~~kotlin
+val session = RustGattClientSession(
+    context = context,
+    listener = object : RustGattSessionListener {
+        override fun onReady(capabilities: AndroidCapabilitySnapshot) {
+            // GATT is ready; the Rust capability hello is already being exchanged.
+        }
+
+        override fun onMessage(message: RustCoreMessage) {
+            // Consume message.payload; message.lane and message.sequence are preserved.
+        }
+
+        override fun onDisconnected(status: Int) { /* update connection UI/state */ }
+        override fun onError(message: String, cause: Throwable?) { /* log/report */ }
+    },
+    workload = RustCoreWorkload.BULK,
+)
+session.connect(device)
+
+// Send opaque bytes once both BFC1 capability advertisements have been accepted.
+if (session.isNegotiated()) {
+    session.sendMessage(RustCoreLane.BULK, payload)
+}
+
+// HDT remains an explicit controller preference, and is gated by the local API probe
+// plus the mutually negotiated Rust feature intersection.
+if (session.canRequestLeHdt()) {
+    session.requestPreferredPhy(AndroidGattClient.PhyPreference.LE_HDT)
+}
+~~~
+
+The wrapper reads the Android client's current `negotiatedAttMtu` after MTU negotiation. Later MTU/active-PHY callbacks refresh the local Rust capability report and append a new BFC1 advertisement to the outgoing frame queue. It does not claim a PHY is active until Android reports it. Each connection owns an isolated Rust session; `streamId = 0` is therefore the default on both ends unless the host has a separate reliable way to agree a different ID. Call `close()` on the session when finished.
+
+### Low-level native Rust session bridge
+
+Use `JniRustCoreFrameBridge` and `RustCoreTransportPump` directly only when integrating a custom GATT/peripheral or socket callback path. Both endpoints must use the same connection-scoped streamId so the BFC1 hello frames belong to the same BTF2 stream.
 
 ~~~kotlin
 val bridge = JniRustCoreFrameBridge(
