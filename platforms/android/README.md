@@ -85,7 +85,7 @@ The Android Gradle pre-build task installs the Rust Android target when needed, 
 - GitHub Actions run #34 passed on commit `8f8bdcddce19868e6c9a5c8956c3909a322697cc`: Rust formatting/tests/Clippy, Android unit tests, lint, and debug/release AAR builds all succeeded. The additional local/peer HDT gate regression is included in the latest branch validation run.
 - No physical Nothing Phone 3a / API 37 controller run has been performed. The build validates the reflective API path and tests status mapping, not real HDT controller support or activation.
 - Rust bridge tests cover symmetric BFC1 negotiation, application data only after negotiation, message transfer, conservative HDT intersection, non-inference of unexposed Bluetooth 7 features, foreign-stream rejection, live ATT-MTU/active-PHY capability refresh, and isolated per-peer sessions.
-- The JNI bridge is packaged for arm64-v8a; no physical Nothing Phone 3a / Android API 37 radio/controller test has yet been performed.
+- The JNI bridge is packaged for arm64-v8a. Managed wrappers now cover GATT central, multi-peer GATT peripheral, CoC and RFCOMM client/server sessions; no physical Nothing Phone 3a / Android API 37 radio/controller test has yet been performed.
 
 
 ### Managed Rust-backed GATT client session (recommended)
@@ -190,6 +190,67 @@ The peripheral starts a Rust session only after notifications/indications are en
 
 The Android server remains responsible for the shared GATT service and per-peer ATT queues. The Rust session map is isolated by the connected `BluetoothDevice`; a disconnect closes only that peer's sender, receiver and native handle. When a peer disables the CCCD, the wrapper reports `onPeerNotReady` and blocks application sends until that peer subscribes again. The connection-scoped Rust session is retained during this temporary subscription pause.
 
+### Managed Rust-backed L2CAP CoC and RFCOMM sessions
+
+Use `RustSocketClientSession` for a single outgoing CoC or RFCOMM connection, or `RustSocketServerSessions` for multiple accepted peers. Every connected socket gets its own JNI-backed Rust sender, receiver, BFC1 exchange and application sequence spaces. Socket reads start only after the local BFC1 hello has been queued to the connected stream.
+
+**L2CAP CoC client**
+
+~~~kotlin
+val socketClient = RustSocketClientSession(
+    context = context,
+    device = device,
+    socketTransport = RustSocketTransport.LE_L2CAP_COC,
+    listener = socketListener,
+    workload = RustCoreWorkload.BULK,
+)
+socketClient.connectL2cap(peerPsm) // worker thread; connect() blocks
+
+if (socketClient.isNegotiated()) {
+    socketClient.sendMessage(RustCoreLane.BULK, payload)
+}
+socketClient.close()
+~~~
+
+**RFCOMM client**
+
+~~~kotlin
+val socketClient = RustSocketClientSession(
+    context = context,
+    device = device,
+    socketTransport = RustSocketTransport.CLASSIC_RFCOMM,
+    listener = socketListener,
+)
+socketClient.connectRfcomm() // worker thread; connect() blocks
+socketClient.sendMessage(RustCoreLane.BULK, payload)
+socketClient.close()
+~~~
+
+**Multi-peer server**
+
+~~~kotlin
+val socketServer = RustSocketServerSessions(
+    context = context,
+    adapter = bluetoothAdapter,
+    socketTransport = RustSocketTransport.LE_L2CAP_COC,
+    listener = socketListener,
+    maxConnections = 4,
+)
+val localPsm = socketServer.listenL2cap()
+// Exchange localPsm out-of-band or over an already established BT-Fusion control channel.
+
+if (socketServer.isNegotiated(device)) {
+    socketServer.sendMessage(device, RustCoreLane.BULK, payload)
+}
+socketServer.close()
+~~~
+
+For RFCOMM servers, select `RustSocketTransport.CLASSIC_RFCOMM` and call `listenRfcomm(serviceName)`; clients connect with `connectRfcomm()`. The `RustSocketSessionListener` receives per-device connection, BFC1 negotiation, message, close and error callbacks. Route each message using its BluetoothDevice and lane.
+
+All CoC/RFCOMM connect operations and socket writes can block and must run on worker threads, not the Android UI thread. A CoC PSM is dynamic; communicate it to the peer over a separate authenticated/control channel. The Rust socket capability report advertises only the selected connected bearer and does not invent PHY, controller feature or CoC SDU values. If Android does not report a CoC SDU MTU, Rust limits each logical BTF frame to 16 KiB and lets the socket stream perform its own segmentation. RFCOMM is also framed as a bounded 16 KiB byte-stream record.
+
+The Android platform socket and Bluetooth stack still own radio scheduling, controller PHY behavior and link retransmission. This wrapper only provides the same BTF2/BFC1 protocol, bounded queues, codecs and Rust application-message path as the GATT session wrappers.
+
 ### Low-level native Rust session bridge
 
 Use `JniRustCoreFrameBridge` and `RustCoreTransportPump` directly only when integrating a custom transport callback path. Both endpoints must use the same connection-scoped streamId so the BFC1 hello frames belong to the same BTF2 stream.
@@ -217,4 +278,4 @@ val received = bridge.pollIncomingMessages()
 
 The first flush sends the local BFC1 hello. Receiving the peer hello completes mutual negotiation; flush again to send any queued Rust frames. Each RustCoreMessage preserves its control/media/bulk lane and sequence. Close the bridge on disconnect. Keep calls off the Android UI thread where the surrounding transport operation may block.
 
-bridge.canRequestLeHdt() is true only when the local API 37 probe and the Rust peer feature intersection both report HDT. The host may then call requestPreferredPhy(LE_HDT, peerSupportsHdt = true); Android still independently checks local controller support, and only the callback can confirm an active PHY. This JNI session currently binds the GATT transport only; CoC/RFCOMM sockets remain separate platform adapters.
+bridge.canRequestLeHdt() is true only when the local API 37 probe and the Rust peer feature intersection both report HDT. The host may then call requestPreferredPhy(LE_HDT, peerSupportsHdt = true); Android still independently checks local controller support, and only the callback can confirm an active PHY. The GATT wrappers manage GATT links; the socket wrappers described above manage CoC/RFCOMM sessions using the same Rust core.
