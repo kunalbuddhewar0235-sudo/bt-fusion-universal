@@ -1,7 +1,7 @@
 //! JNI exports for the Android AAR. All protocol and capability logic stays in Rust.
 
-use crate::bridge::{AndroidGattBridgeConfig, BridgeError, RustBridgeSession};
-use crate::capability::{Phy, Workload};
+use crate::bridge::{AndroidGattBridgeConfig, AndroidSocketBridgeConfig, BridgeError, RustBridgeSession};
+use crate::capability::{Phy, TransportKind, Workload};
 use jni::objects::{JByteArray, JObject};
 use jni::sys::{jboolean, jint, jlong, jobjectArray};
 use jni::JNIEnv;
@@ -114,6 +114,40 @@ pub extern "system" fn Java_dev_btfusion_android_JniRustCoreFrameBridge_nativeCr
     }
 }
 
+
+
+#[no_mangle]
+pub extern "system" fn Java_dev_btfusion_android_JniRustCoreFrameBridge_nativeCreateSocketSession(
+    mut env: JNIEnv,
+    _this: JObject,
+    stream_id: jint,
+    workload: jint,
+    transport_kind: jint,
+) -> jlong {
+    let Some(workload) = workload_from_int(workload) else {
+        throw_java(&mut env, "java/lang/IllegalArgumentException", "Unknown Rust bridge workload");
+        return 0;
+    };
+    let transport = match transport_kind {
+        1 => TransportKind::LeL2capCoc,
+        2 => TransportKind::ClassicRfcomm,
+        _ => {
+            throw_java(&mut env, "java/lang/IllegalArgumentException", "Socket transport must be LE L2CAP CoC or Classic RFCOMM");
+            return 0;
+        }
+    };
+    match RustBridgeSession::new_for_socket(
+        AndroidSocketBridgeConfig { transport },
+        workload,
+        stream_id as u32,
+    ) {
+        Ok(session) => Box::into_raw(Box::new(Mutex::new(session))) as jlong,
+        Err(error) => {
+            throw_java(&mut env, "java/lang/IllegalStateException", &error.to_string());
+            0
+        }
+    }
+}
 
 #[no_mangle]
 pub extern "system" fn Java_dev_btfusion_android_JniRustCoreFrameBridge_nativeUpdateCapabilities(
