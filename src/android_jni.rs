@@ -114,6 +114,53 @@ pub extern "system" fn Java_dev_btfusion_android_JniRustCoreFrameBridge_nativeCr
     }
 }
 
+
+#[no_mangle]
+pub extern "system" fn Java_dev_btfusion_android_JniRustCoreFrameBridge_nativeUpdateCapabilities(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    ble_supported: jboolean,
+    bluetooth_enabled: jboolean,
+    le2m_supported: jboolean,
+    le_coded_supported: jboolean,
+    le_hdt_supported: jboolean,
+    hdt_phy_mask_available: jboolean,
+    data_length_extension_supported: jboolean,
+    extended_advertising_supported: jboolean,
+    eatt_supported: jboolean,
+    le_isochronous_supported: jboolean,
+    shorter_connection_interval_supported: jboolean,
+    att_mtu: jint,
+    active_tx_phy: jint,
+    active_rx_phy: jint,
+) -> jboolean {
+    let config = AndroidGattBridgeConfig {
+        ble_supported: ble_supported != 0,
+        bluetooth_enabled: bluetooth_enabled != 0,
+        le2m_supported: le2m_supported != 0,
+        le_coded_supported: le_coded_supported != 0,
+        le_hdt_supported: le_hdt_supported != 0,
+        hdt_phy_mask_available: hdt_phy_mask_available != 0,
+        data_length_extension_supported: data_length_extension_supported != 0,
+        extended_advertising_supported: extended_advertising_supported != 0,
+        eatt_supported: eatt_supported != 0,
+        le_isochronous_supported: le_isochronous_supported != 0,
+        shorter_connection_interval_supported: shorter_connection_interval_supported != 0,
+        att_mtu: (23..=517).contains(&att_mtu).then_some(att_mtu as u16),
+        active_tx_phy: phy_from_int(active_tx_phy),
+        active_rx_phy: phy_from_int(active_rx_phy),
+    };
+
+    match with_session(handle, |session| session.update_runtime_config(config)) {
+        Ok(()) => 1,
+        Err(error) => {
+            throw_java(&mut env, "java/lang/IllegalStateException", &error.to_string());
+            0
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_dev_btfusion_android_JniRustCoreFrameBridge_nativeDestroySession(
     _env: JNIEnv,
