@@ -1,6 +1,7 @@
 package dev.btfusion.android
 
 import android.bluetooth.BluetoothDevice
+import android.content.Context
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -52,6 +53,151 @@ data class RustCoreMessage(
     val payload: ByteArray,
 )
 
+
+
+/** Host callbacks after the Rust-owned GATT session has negotiated and decoded a message. */
+interface RustGattSessionListener {
+    fun onReady(capabilities: AndroidCapabilitySnapshot)
+    fun onMessage(message: RustCoreMessage)
+    fun onCapabilitiesChanged(capabilities: AndroidCapabilitySnapshot) {}
+    fun onDisconnected(status: Int)
+    fun onError(message: String, cause: Throwable? = null)
+}
+
+/**
+ * Managed GATT-central session: owns the Android client and one connection-scoped Rust JNI
+ * session, exchanges BFC1 automatically, and forwards decoded application messages.
+ *
+ * Each GATT connection has an isolated Rust session, so streamId 0 is a valid default;
+ * use a shared non-zero ID only when the host already has a reliable way to agree it.
+ */
+class RustGattClientSession(
+    context: Context,
+    private val listener: RustGattSessionListener,
+    private val streamId: Int = 0,
+    private val workload: RustCoreWorkload = RustCoreWorkload.BALANCED,
+    deliveryMode: GattDeliveryMode = GattDeliveryMode.RELIABLE_INDICATION,
+) : AndroidGattClient.Listener, Closeable {
+    private val client = AndroidGattClient(context, this, deliveryMode = deliveryMode)
+    private var core: JniRustCoreFrameBridge? = null
+    private var latestCapabilities: AndroidCapabilitySnapshot? = null
+    private var closed = false
+
+    fun connect(device: BluetoothDevice) {
+        check(!closed) { "GATT session is closed" }
+        client.connect(device)
+    }
+
+    @Synchronized
+    override fun onReady(capabilities: AndroidCapabilitySnapshot) {
+        if (closed) return
+        latestCapabilities = capabilities
+        try {
+            core?.close()
+            val created = JniRustCoreFrameBridge(
+                capabilities = capabilities,
+                streamId = streamId,
+                workload = workload,
+                attMtu = client.negotiatedAttMtu,
+            )
+            core = created
+            flushLocked()
+            listener.onReady(capabilities)
+        } catch (t: Throwable) {
+            listener.onError("Could not initialize the Rust GATT session", t)
+        }
+    }
+
+    @Synchronized
+    override fun onFrame(frame: ByteArray) {
+        val session = core ?: return
+        try {
+            session.pushIncomingFrame(frame)
+            flushLocked()
+            session.pollIncomingMessages(64).forEach(listener::onMessage)
+        } catch (t: Throwable) {
+            listener.onError("Rust rejected an incoming GATT frame", t)
+        }
+    }
+
+    @Synchronized
+    override fun onCapabilitiesChanged(capabilities: AndroidCapabilitySnapshot) {
+        latestCapabilities = capabilities
+        val session = core
+        if (session != null && !closed) {
+            try {
+                session.updateCapabilities(capabilities, client.negotiatedAttMtu)
+                flushLocked()
+            } catch (t: Throwable) {
+                listener.onError("Could not refresh Rust GATT capabilities", t)
+            }
+        }
+        listener.onCapabilitiesChanged(capabilities)
+    }
+
+    override fun onDisconnected(status: Int) {
+        synchronized(this) {
+            core?.close()
+            core = null
+            latestCapabilities = null
+        }
+        listener.onDisconnected(status)
+    }
+
+    override fun onError(message: String, cause: Throwable?) {
+        listener.onError(message, cause)
+    }
+
+    /** Send opaque application bytes only after both BFC1 advertisements are accepted. */
+    @Synchronized
+    fun sendMessage(
+        lane: RustCoreLane,
+        payload: ByteArray,
+        ttlMillis: Long = 0,
+    ): Long {
+        check(!closed) { "GATT session is closed" }
+        val session = checkNotNull(core) { "GATT service is not ready" }
+        check(session.isNegotiated()) { "Peer capability negotiation is not complete" }
+        val sequence = session.enqueueMessage(lane, payload, ttlMillis)
+        flushLocked()
+        return sequence
+    }
+
+    @Synchronized
+    fun isNegotiated(): Boolean = core?.isNegotiated() == true
+
+    @Synchronized
+    fun canRequestLeHdt(): Boolean = core?.canRequestLeHdt() == true
+
+    @Synchronized
+    fun requestPreferredPhy(preference: AndroidGattClient.PhyPreference): Boolean {
+        val peerAgreesOnHdt = if (preference == AndroidGattClient.PhyPreference.LE_HDT) canRequestLeHdt() else false
+        return client.requestPreferredPhy(preference, peerSupportsHdt = peerAgreesOnHdt)
+    }
+
+    @Synchronized
+    fun requestHighThroughputPriority(): Boolean = client.requestHighThroughputPriority()
+
+    @Synchronized
+    fun requestBalancedPriority(): Boolean = client.requestBalancedPriority()
+
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        closed = true
+        core?.close()
+        core = null
+        latestCapabilities = null
+        client.close()
+    }
+
+    /** The initial local BFC1 hello is queued by Rust and sent before application frames. */
+    private fun flushLocked() {
+        val session = core ?: return
+        RustCoreTransportPump(session).flush(maxFrames = 16, send = client::sendFrame)
+    }
+}
+
 /**
  * Concrete JNI-backed owner for one connected Android GATT session.
  *
@@ -59,7 +205,7 @@ data class RustCoreMessage(
  * negotiated ATT MTU. Both peers must use the same per-connection streamId.
  */
 class JniRustCoreFrameBridge(
-    private val capabilities: AndroidCapabilitySnapshot,
+    private var capabilities: AndroidCapabilitySnapshot,
     private val streamId: Int,
     workload: RustCoreWorkload = RustCoreWorkload.BALANCED,
     attMtu: Int = 23,
@@ -103,6 +249,31 @@ class JniRustCoreFrameBridge(
         checkOpen()
         require(maxFrames in 1..1024)
         return nativePollOutgoingFrames(nativeHandle, maxFrames).toList()
+    }
+
+    /** Refresh the Rust peer advertisement after Android reports a new MTU or active PHY. */
+    @Synchronized
+    fun updateCapabilities(capabilities: AndroidCapabilitySnapshot, attMtu: Int) {
+        checkOpen()
+        require(attMtu in 23..517) { "ATT MTU must be between 23 and 517" }
+        check(nativeUpdateCapabilities(
+            nativeHandle,
+            capabilities.bleSupported,
+            capabilities.bluetoothEnabled == true,
+            capabilities.le2mSupported,
+            capabilities.leCodedSupported,
+            capabilities.leHdtSupported == true,
+            AndroidCapabilityProbe.hdtPhyMaskOrNull() != null,
+            capabilities.dataLengthExtensionSupported == true,
+            capabilities.extendedAdvertisingSupported,
+            capabilities.eattSupported == true,
+            capabilities.leIsochronousSupported == true,
+            capabilities.shorterConnectionIntervalSupported == true,
+            attMtu,
+            normalizeAndroidPhy(capabilities.activeTxPhy),
+            normalizeAndroidPhy(capabilities.activeRxPhy),
+        )) { "Rust bridge rejected the live capability refresh" }
+        this.capabilities = capabilities
     }
 
     /** Enqueue an application payload after both peers have completed the BFC1 hello. */
@@ -188,6 +359,23 @@ class JniRustCoreFrameBridge(
         activeRxPhy: Int,
     ): Long
 
+    private external fun nativeUpdateCapabilities(
+        handle: Long,
+        bleSupported: Boolean,
+        bluetoothEnabled: Boolean,
+        le2mSupported: Boolean,
+        leCodedSupported: Boolean,
+        leHdtSupported: Boolean,
+        hdtPhyMaskAvailable: Boolean,
+        dataLengthExtensionSupported: Boolean,
+        extendedAdvertisingSupported: Boolean,
+        eattSupported: Boolean,
+        leIsochronousSupported: Boolean,
+        shorterConnectionIntervalSupported: Boolean,
+        attMtu: Int,
+        activeTxPhy: Int,
+        activeRxPhy: Int,
+    ): Boolean
     private external fun nativeDestroySession(handle: Long)
     private external fun nativePushIncomingFrame(handle: Long, frame: ByteArray)
     private external fun nativePollOutgoingFrames(handle: Long, maxFrames: Int): Array<ByteArray>
