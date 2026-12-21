@@ -80,7 +80,6 @@ class RustGattClientSession(
 ) : AndroidGattClient.Listener, Closeable {
     private val client = AndroidGattClient(context, this, deliveryMode = deliveryMode)
     private var core: JniRustCoreFrameBridge? = null
-    private var latestCapabilities: AndroidCapabilitySnapshot? = null
     private var closed = false
 
     fun connect(device: BluetoothDevice) {
@@ -91,7 +90,6 @@ class RustGattClientSession(
     @Synchronized
     override fun onReady(capabilities: AndroidCapabilitySnapshot) {
         if (closed) return
-        latestCapabilities = capabilities
         try {
             core?.close()
             val created = JniRustCoreFrameBridge(
@@ -122,7 +120,6 @@ class RustGattClientSession(
 
     @Synchronized
     override fun onCapabilitiesChanged(capabilities: AndroidCapabilitySnapshot) {
-        latestCapabilities = capabilities
         val session = core
         if (session != null && !closed) {
             try {
@@ -139,7 +136,6 @@ class RustGattClientSession(
         synchronized(this) {
             core?.close()
             core = null
-            latestCapabilities = null
         }
         listener.onDisconnected(status)
     }
@@ -187,7 +183,6 @@ class RustGattClientSession(
         closed = true
         core?.close()
         core = null
-        latestCapabilities = null
         client.close()
     }
 
