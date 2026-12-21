@@ -470,6 +470,32 @@ mod tests {
     }
 
     #[test]
+    fn socket_session_drains_large_payload_across_multiple_frame_batches() {
+        let config = AndroidSocketBridgeConfig { transport: TransportKind::LeL2capCoc };
+        let mut local = RustBridgeSession::new_for_socket(config, Workload::Bulk, 902).unwrap();
+        let mut peer = RustBridgeSession::new_for_socket(config, Workload::Bulk, 902).unwrap();
+        exchange(&mut local, &mut peer);
+
+        let payload = vec![0x5a; 300 * 1024];
+        let sequence = local.enqueue_message(Lane::Bulk as u8, payload.clone(), 0).unwrap();
+        let mut frame_count = 0usize;
+        loop {
+            let batch = local.poll_outgoing_frames(16).unwrap();
+            if batch.is_empty() { break; }
+            frame_count += batch.len();
+            for frame in batch {
+                peer.push_incoming_frame(&frame).unwrap();
+            }
+        }
+
+        assert!(frame_count > 16, "the transfer must require multiple batches");
+        let received = peer.poll_incoming_messages(8).unwrap();
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].sequence, sequence);
+        assert_eq!(received[0].payload, payload);
+    }
+
+    #[test]
     fn socket_sessions_negotiate_and_transfer_application_payloads() {
         let config = AndroidSocketBridgeConfig { transport: TransportKind::LeL2capCoc };
         let mut local = RustBridgeSession::new_for_socket(config, Workload::Bulk, 901).unwrap();
