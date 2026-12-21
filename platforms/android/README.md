@@ -100,6 +100,10 @@ val session = RustGattClientSession(
             // GATT is ready; the Rust capability hello is already being exchanged.
         }
 
+        override fun onNegotiated(featureMask: Long) {
+            // Both sides have accepted BFC1; application sends can now begin.
+        }
+
         override fun onMessage(message: RustCoreMessage) {
             // Consume message.payload; message.lane and message.sequence are preserved.
         }
@@ -123,7 +127,7 @@ if (session.canRequestLeHdt()) {
 }
 ~~~
 
-The wrapper reads the Android client's current `negotiatedAttMtu` after MTU negotiation. Later MTU/active-PHY callbacks refresh the local Rust capability report and append a new BFC1 advertisement to the outgoing frame queue. It does not claim a PHY is active until Android reports it. Each connection owns an isolated Rust session; `streamId = 0` is therefore the default on both ends unless the host has a separate reliable way to agree a different ID. Call `close()` on the session when finished.
+The wrapper reads the Android client's current `negotiatedAttMtu` after MTU negotiation. Later MTU/active-PHY callbacks refresh the local Rust capability report and append a new BFC1 advertisement to the outgoing frame queue. The host receives `onNegotiated(featureMask)` once mutual negotiation completes. When a batch of Rust frames drains from Android's acknowledged GATT write queue, the wrapper automatically polls and sends the next batch, so large transfers do not stop after the first 16 frames. It does not claim a PHY is active until Android reports it. Each connection owns an isolated Rust session; `streamId = 0` is therefore the default on both ends unless the host has a separate reliable way to agree a different ID. Call `close()` on the session when finished.
 
 ### Low-level native Rust session bridge
 
