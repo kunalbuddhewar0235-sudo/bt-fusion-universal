@@ -13,41 +13,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Restore source snapshot
-        shell: bash
-        run: |
-          set -euo pipefail
-          cat .source/part-*.b64 > /tmp/bt-fusion.tar.gz.b64
-          base64 --decode /tmp/bt-fusion.tar.gz.b64 > /tmp/bt-fusion.tar.gz
-          gzip -t /tmp/bt-fusion.tar.gz
-          mkdir -p /tmp/bt-fusion-source
-          tar -xzf /tmp/bt-fusion.tar.gz -C /tmp/bt-fusion-source
-          test -f /tmp/bt-fusion-source/bt-fusion-universal/Cargo.toml
-          rsync -a --exclude='.git/' --exclude='.github/workflows/' /tmp/bt-fusion-source/bt-fusion-universal/ ./
-          test -f Cargo.toml
-          test -f platforms/android/settings.gradle.kts
-          test -f platforms/android/android-adapter/build.gradle.kts
-          sed -i "s/compileSdk = 37/compileSdk = 36/" platforms/android/android-adapter/build.gradle.kts
-          sed -i 's/version "9.6.0"/version "9.5.3"/' platforms/android/build.gradle.kts
-          sed -i '/id("org.jetbrains.kotlin.android")/d' platforms/android/build.gradle.kts
-          sed -i '/id("org.jetbrains.kotlin.android")/d' platforms/android/android-adapter/build.gradle.kts
-
-      - name: Apply archived-source CI fixes
-        run: python3 .github/scripts/ci-source-fix.py
-
-      - name: Apply Bluetooth 7.0 capability improvements
-        run: python3 .github/scripts/bluetooth-7-features.py
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK 37
+      - name: Install Android SDK 36 and NDK toolchain (API 37 HDT is reflective)
         shell: bash
         run: |
           set -euo pipefail
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDK_ROOT="$(printenv ANDROID_SDK_ROOT || true)"
+          if [ -z "$SDK_ROOT" ]; then SDK_ROOT="$(printenv ANDROID_HOME || true)"; fi
+          if [ -z "$SDK_ROOT" ]; then SDK_ROOT="/usr/local/lib/android/sdk"; fi
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
             SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
@@ -61,7 +38,9 @@ jobs:
           set +o pipefail
           yes | "$SDKMANAGER" --licenses >/dev/null
           set -o pipefail
-          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+          NDK_VERSION="27.2.12479018"
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" "platform-tools" "ndk;$NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -70,6 +49,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: aarch64-linux-android
 
       - name: Rust formatting
         run: cargo fmt --all
@@ -80,7 +60,7 @@ jobs:
       - name: Rust Clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Android tests, lint and AAR builds
+      - name: Android tests, lint and AAR builds (including Rust JNI for arm64-v8a)
         run: gradle --no-daemon --stacktrace -p platforms/android :android-adapter:testDebugUnitTest :android-adapter:lintDebug :android-adapter:assembleDebug :android-adapter:assembleRelease
 
       - uses: actions/upload-artifact@v4
