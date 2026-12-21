@@ -156,6 +156,10 @@ val server = RustGattPeripheralSessions(
             // Route message.payload to the application for this device.
         }
 
+        override fun onPeerNotReady(device: BluetoothDevice) {
+            // The peer disabled CCCD notifications/indications; application sends pause.
+        }
+
         override fun onPeerDisconnected(device: BluetoothDevice) {
             // The peer's Rust session and queues have been released.
         }
@@ -184,7 +188,7 @@ server.close()
 
 The peripheral starts a Rust session only after notifications/indications are enabled, so its initial BFC1 hello can be transmitted immediately. MTU and active-PHY updates refresh only that peer's local capability report. When a peer's acknowledged notification/indication queue drains, the wrapper polls the next Rust frame batch for that peer. Incoming ATT write responses are sent before the completed BTF2 frame is handed to Rust, preserving GATT transaction ordering.
 
-The Android server remains responsible for the shared GATT service and per-peer ATT queues. The Rust session map is isolated by the connected `BluetoothDevice`; a disconnect closes only that peer's sender, receiver and native handle.
+The Android server remains responsible for the shared GATT service and per-peer ATT queues. The Rust session map is isolated by the connected `BluetoothDevice`; a disconnect closes only that peer's sender, receiver and native handle. When a peer disables the CCCD, the wrapper reports `onPeerNotReady` and blocks application sends until that peer subscribes again. The connection-scoped Rust session is retained during this temporary subscription pause.
 
 ### Low-level native Rust session bridge
 
