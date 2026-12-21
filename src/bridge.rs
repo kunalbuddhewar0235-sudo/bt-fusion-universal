@@ -406,6 +406,32 @@ mod tests {
     }
 
     #[test]
+    fn independent_peer_sessions_keep_negotiation_and_sequences_isolated() {
+        let mut local_a = RustBridgeSession::new(android_config(false), Workload::Balanced, 100).unwrap();
+        let mut peer_a = RustBridgeSession::new(android_config(false), Workload::Balanced, 100).unwrap();
+        let mut local_b = RustBridgeSession::new(android_config(false), Workload::Balanced, 200).unwrap();
+        let mut peer_b = RustBridgeSession::new(android_config(false), Workload::Balanced, 200).unwrap();
+
+        exchange(&mut local_a, &mut peer_a);
+        exchange(&mut local_b, &mut peer_b);
+        assert!(local_a.is_negotiated() && peer_a.is_negotiated());
+        assert!(local_b.is_negotiated() && peer_b.is_negotiated());
+
+        let seq_a = local_a.enqueue_message(Lane::Bulk as u8, b"peer-a".to_vec(), 0).unwrap();
+        let seq_b = local_b.enqueue_message(Lane::Bulk as u8, b"peer-b".to_vec(), 0).unwrap();
+        assert_eq!(seq_a, 0);
+        assert_eq!(seq_b, 0);
+
+        let frames_a = local_a.poll_outgoing_frames(8).unwrap();
+        let frames_b = local_b.poll_outgoing_frames(8).unwrap();
+        for frame in frames_a { peer_a.push_incoming_frame(&frame).unwrap(); }
+        for frame in frames_b { peer_b.push_incoming_frame(&frame).unwrap(); }
+
+        assert_eq!(peer_a.poll_incoming_messages(8).unwrap()[0].payload, b"peer-a");
+        assert_eq!(peer_b.poll_incoming_messages(8).unwrap()[0].payload, b"peer-b");
+    }
+
+    #[test]
     fn runtime_capability_refresh_re_advertises_live_mtu_and_phy() {
         let mut local = RustBridgeSession::new(android_config(false), Workload::Balanced, 12).unwrap();
         let mut peer = RustBridgeSession::new(android_config(false), Workload::Balanced, 12).unwrap();
