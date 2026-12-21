@@ -201,6 +201,11 @@ impl RustBridgeSession {
     pub fn push_incoming_frame(&mut self, wire: &[u8]) -> Result<(), BridgeError> {
         let frame = Frame::from_wire(wire)
             .map_err(|error| BridgeError(format!("invalid incoming BTF2 frame: {error}")))?;
+        if frame.stream_id != self.stream_id {
+            return Err(BridgeError(
+                "incoming frame belongs to a different connection stream".into(),
+            ));
+        }
 
         // BFC1 is reserved for a single Control/Raw frame on this connection.
         if frame.stream_id == self.stream_id
@@ -374,6 +379,30 @@ mod tests {
             | FeatureBits::TAK
             | FeatureBits::CIS_PARAMETER_UPDATE;
         assert_eq!(session.local_capabilities().supported_features.0 & unsupported_or_unreported, 0);
+    }
+
+    #[test]
+    fn application_frames_from_other_streams_are_rejected_after_negotiation() {
+        let mut session = RustBridgeSession::new(android_config(false), Workload::Balanced, 10).unwrap();
+        let mut peer = RustBridgeSession::new(android_config(false), Workload::Balanced, 10).unwrap();
+        exchange(&mut session, &mut peer);
+
+        let foreign = Frame {
+            flags: 0,
+            lane: Lane::Bulk,
+            codec: CodecId::Raw,
+            stream_id: 11,
+            sequence: 1,
+            original_len: 1,
+            fragment_index: 0,
+            fragment_count: 1,
+            payload: vec![42],
+        }
+        .to_wire()
+        .unwrap();
+
+        assert!(session.push_incoming_frame(&foreign).is_err());
+        assert!(session.poll_incoming_messages(8).unwrap().is_empty());
     }
 
     #[test]

@@ -111,7 +111,7 @@ class JniRustCoreFrameBridge(
         lane: RustCoreLane,
         payload: ByteArray,
         ttlMillis: Long = 0,
-    ): Int {
+    ): Long {
         checkOpen()
         require(ttlMillis >= 0)
         return nativeEnqueueMessage(nativeHandle, lane.nativeValue, payload, ttlMillis)
@@ -191,7 +191,7 @@ class JniRustCoreFrameBridge(
     private external fun nativeDestroySession(handle: Long)
     private external fun nativePushIncomingFrame(handle: Long, frame: ByteArray)
     private external fun nativePollOutgoingFrames(handle: Long, maxFrames: Int): Array<ByteArray>
-    private external fun nativeEnqueueMessage(handle: Long, lane: Int, payload: ByteArray, ttlMillis: Long): Int
+    private external fun nativeEnqueueMessage(handle: Long, lane: Int, payload: ByteArray, ttlMillis: Long): Long
     private external fun nativePollIncomingMessages(handle: Long, maxMessages: Int): Array<ByteArray>
     private external fun nativeIsNegotiated(handle: Long): Boolean
     private external fun nativeNegotiatedFeatureMask(handle: Long): Long

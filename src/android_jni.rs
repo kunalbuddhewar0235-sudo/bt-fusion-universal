@@ -184,7 +184,7 @@ pub extern "system" fn Java_dev_btfusion_android_JniRustCoreFrameBridge_nativeEn
     lane: jint,
     payload: JByteArray,
     ttl_millis: jlong,
-) -> jint {
+) -> jlong {
     let bytes = match env.convert_byte_array(payload) {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -199,10 +199,17 @@ pub extern "system" fn Java_dev_btfusion_android_JniRustCoreFrameBridge_nativeEn
             return -1;
         }
     };
+    let lane = match u8::try_from(lane) {
+        Ok(lane) => lane,
+        Err(_) => {
+            throw_java(&mut env, "java/lang/IllegalArgumentException", "lane is out of range");
+            return -1;
+        }
+    };
     match with_session(handle, |session| {
-        session.enqueue_message(lane as u8, bytes, ttl)
+        session.enqueue_message(lane, bytes, ttl)
     }) {
-        Ok(sequence) => sequence as jint,
+        Ok(sequence) => sequence as u64 as jlong,
         Err(error) => {
             throw_java(&mut env, "java/lang/IllegalStateException", &error.to_string());
             -1
