@@ -608,7 +608,7 @@ class RustSocketServerSessions(
     private val sessions = java.util.concurrent.ConcurrentHashMap<String, RustSocketPeerSession>()
     private var l2capServer: AndroidL2capServer? = null
     private var rfcommServer: AndroidRfcommServer? = null
-    private var closed = false
+    @Volatile private var closed = false
 
     init {
         require(maxConnections > 0)
@@ -663,28 +663,35 @@ class RustSocketServerSessions(
     fun connectedPeerCount(): Int = sessions.size
 
     private fun createPeerSession(device: BluetoothDevice): AndroidSocketListener {
-        lateinit var session: RustSocketPeerSession
-        session = RustSocketPeerSession(device, socketTransport, streamId, workload, object : RustSocketSessionListener {
-            override fun onPeerConnected(device: BluetoothDevice) = listener.onPeerConnected(device)
-            override fun onNegotiated(device: BluetoothDevice, featureMask: Long) =
-                listener.onNegotiated(device, featureMask)
-            override fun onMessage(device: BluetoothDevice, message: RustCoreMessage) =
-                listener.onMessage(device, message)
-            override fun onPeerClosed(device: BluetoothDevice, cause: Throwable?) {
-                sessions.remove(device.address, session)
-                listener.onPeerClosed(device, cause)
-            }
-            override fun onError(device: BluetoothDevice?, message: String, cause: Throwable?) =
-                listener.onError(device, message, cause)
-        })
-        sessions[device.address] = session
+        val session = synchronized(this) {
+            check(!closed) { "Socket server is closed" }
+            lateinit var created: RustSocketPeerSession
+            created = RustSocketPeerSession(device, socketTransport, streamId, workload, object : RustSocketSessionListener {
+                override fun onPeerConnected(device: BluetoothDevice) = listener.onPeerConnected(device)
+                override fun onNegotiated(device: BluetoothDevice, featureMask: Long) =
+                    listener.onNegotiated(device, featureMask)
+                override fun onMessage(device: BluetoothDevice, message: RustCoreMessage) =
+                    listener.onMessage(device, message)
+                override fun onPeerClosed(device: BluetoothDevice, cause: Throwable?) {
+                    sessions.remove(device.address, created)
+                    listener.onPeerClosed(device, cause)
+                }
+                override fun onError(device: BluetoothDevice?, message: String, cause: Throwable?) =
+                    listener.onError(device, message, cause)
+            })
+            sessions[device.address] = created
+            created
+        }
+        // Notify the host outside the server monitor; callbacks may close the server.
         listener.onPeerConnected(device)
         return session
     }
 
     private fun attachAcceptedPeer(device: BluetoothDevice, transport: AndroidFramedSocketTransport) {
-        val session = sessions[device.address]
-        if (session == null || closed) {
+        val session = synchronized(this) {
+            if (closed) null else sessions[device.address]
+        }
+        if (session == null) {
             transport.close()
             return
         }
