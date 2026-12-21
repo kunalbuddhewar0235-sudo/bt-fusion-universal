@@ -199,7 +199,19 @@ class AndroidGattClient(
 
         @SuppressLint("MissingPermission")
         override fun onMtuChanged(g: BluetoothGatt, newMtu: Int, status: Int) {
-            synchronized(this@AndroidGattClient) { if (status == BluetoothGatt.GATT_SUCCESS && newMtu >= 23) mtu = newMtu }
+            val snapshot = synchronized(this@AndroidGattClient) {
+                if (status == BluetoothGatt.GATT_SUCCESS && newMtu >= 23) mtu = newMtu
+                if (ready && status == BluetoothGatt.GATT_SUCCESS) {
+                    adapter?.let {
+                        AndroidCapabilityProbe.inspect(appContext, it).copy(
+                            activeTxPhy = activeTxPhy,
+                            activeRxPhy = activeRxPhy,
+                            activeTransport = "GATT",
+                        )
+                    }
+                } else null
+            }
+            if (snapshot != null) listener.onCapabilitiesChanged(snapshot)
             g.discoverServices()
         }
 
