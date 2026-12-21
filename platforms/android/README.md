@@ -84,7 +84,7 @@ The Android Gradle pre-build task installs the Rust Android target when needed, 
 - Pure Kotlin GATT chunking/assembler and BTF2 stream framer compile with `kotlinc`; smoke checks pass at ATT MTUs 23, 64, 185, 247 and 517, including out-of-order assembly, duplicate/conflict handling, expiry, stream short reads and oversized-frame rejection.
 - GitHub Actions run #34 passed on commit `8f8bdcddce19868e6c9a5c8956c3909a322697cc`: Rust formatting/tests/Clippy, Android unit tests, lint, and debug/release AAR builds all succeeded. The additional local/peer HDT gate regression is included in the latest branch validation run.
 - No physical Nothing Phone 3a / API 37 controller run has been performed. The build validates the reflective API path and tests status mapping, not real HDT controller support or activation.
-- Rust bridge tests cover symmetric BFC1 negotiation, application data only after negotiation, message transfer, conservative HDT intersection, non-inference of unexposed Bluetooth 7 features, foreign-stream rejection, and live ATT-MTU/active-PHY capability refresh.
+- Rust bridge tests cover symmetric BFC1 negotiation, application data only after negotiation, message transfer, conservative HDT intersection, non-inference of unexposed Bluetooth 7 features, foreign-stream rejection, live ATT-MTU/active-PHY capability refresh, and isolated per-peer sessions.
 - The JNI bridge is packaged for arm64-v8a; no physical Nothing Phone 3a / Android API 37 radio/controller test has yet been performed.
 
 
@@ -129,9 +129,66 @@ if (session.canRequestLeHdt()) {
 
 The wrapper reads the Android client's current `negotiatedAttMtu` after MTU negotiation. Later MTU/active-PHY callbacks refresh the local Rust capability report and append a new BFC1 advertisement to the outgoing frame queue. The host receives `onNegotiated(featureMask)` once mutual negotiation completes. When a batch of Rust frames drains from Android's acknowledged GATT write queue, the wrapper automatically polls and sends the next batch, so large transfers do not stop after the first 16 frames. It does not claim a PHY is active until Android reports it. Each connection owns an isolated Rust session; `streamId = 0` is therefore the default on both ends unless the host has a separate reliable way to agree a different ID. Call `close()` on the session when finished.
 
+### Managed multi-peer Rust-backed GATT peripheral
+
+For a peripheral/server, use `RustGattPeripheralSessions`. It owns the Android GATT server and creates one independent native Rust session for each peer after that peer subscribes to the TX characteristic. Each peer has its own BFC1 exchange, sender/receiver, sequence spaces and notification backpressure; the default stream ID can be shared because the native sessions and Bluetooth connections are isolated.
+
+~~~kotlin
+val server = RustGattPeripheralSessions(
+    context = context,
+    listener = object : RustGattPeripheralListener {
+        override fun onPeerConnected(device: BluetoothDevice) {
+            // A central connected; it may still be discovering services/subscribing.
+        }
+
+        override fun onPeerReady(
+            device: BluetoothDevice,
+            capabilities: AndroidCapabilitySnapshot,
+        ) {
+            // CCCD subscription succeeded and the local Rust hello has been queued.
+        }
+
+        override fun onNegotiated(device: BluetoothDevice, featureMask: Long) {
+            // This specific peer completed mutual BFC1 negotiation.
+        }
+
+        override fun onMessage(device: BluetoothDevice, message: RustCoreMessage) {
+            // Route message.payload to the application for this device.
+        }
+
+        override fun onPeerDisconnected(device: BluetoothDevice) {
+            // The peer's Rust session and queues have been released.
+        }
+
+        override fun onError(message: String, cause: Throwable?) {
+            // Log/report adapter or per-peer protocol errors.
+        }
+    },
+    workload = RustCoreWorkload.BULK,
+    maxPeers = 4,
+)
+server.start()
+
+// Send only after this peer has completed its own negotiation.
+if (server.isNegotiated(device)) {
+    server.sendMessage(device, RustCoreLane.BULK, payload)
+}
+
+// HDT is checked separately for the target peer, never globally for all connections.
+if (server.canRequestLeHdt(device)) {
+    server.requestPreferredPhy(device, AndroidGattPeripheral.PhyPreference.LE_HDT)
+}
+
+server.close()
+~~~
+
+The peripheral starts a Rust session only after notifications/indications are enabled, so its initial BFC1 hello can be transmitted immediately. MTU and active-PHY updates refresh only that peer's local capability report. When a peer's acknowledged notification/indication queue drains, the wrapper polls the next Rust frame batch for that peer. Incoming ATT write responses are sent before the completed BTF2 frame is handed to Rust, preserving GATT transaction ordering.
+
+The Android server remains responsible for the shared GATT service and per-peer ATT queues. The Rust session map is isolated by the connected `BluetoothDevice`; a disconnect closes only that peer's sender, receiver and native handle.
+
 ### Low-level native Rust session bridge
 
-Use `JniRustCoreFrameBridge` and `RustCoreTransportPump` directly only when integrating a custom GATT/peripheral or socket callback path. Both endpoints must use the same connection-scoped streamId so the BFC1 hello frames belong to the same BTF2 stream.
+Use `JniRustCoreFrameBridge` and `RustCoreTransportPump` directly only when integrating a custom transport callback path. Both endpoints must use the same connection-scoped streamId so the BFC1 hello frames belong to the same BTF2 stream.
 
 ~~~kotlin
 val bridge = JniRustCoreFrameBridge(
