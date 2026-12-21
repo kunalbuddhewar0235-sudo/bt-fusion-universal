@@ -229,7 +229,12 @@ pub fn negotiate(local: &CapabilityReport, peer: &CapabilityReport, workload: Wo
             if att_value_payload.unwrap_or(0) <= 8 { return Err(NegotiationError::NoUsablePayload); }
             Some(MAX_GATT_LOGICAL_FRAME)
         }
-        TransportKind::LeL2capCoc => max_coc_mtu,
+        // Android exposes CoC as a byte stream. Use the reported mutual SDU MTU
+        // when available; otherwise cap each logical BTF frame at 16 KiB and let the
+        // platform socket perform its own SDU segmentation.
+        TransportKind::LeL2capCoc => Some(
+            min_with_fallback(local.coc_mtu, peer.coc_mtu, 16 * 1024).min(16 * 1024),
+        ),
         // RFCOMM is a byte stream, not a fixed-size radio packet. Bound each BTF frame
         // to a portable 16 KiB chunk unless both adapters report a smaller cap.
         TransportKind::ClassicRfcomm => Some(min_with_fallback(local.classic_max_frame, peer.classic_max_frame, 16 * 1024).min(16 * 1024)),
@@ -324,6 +329,21 @@ mod tests {
         let n = negotiate(&a, &b, Workload::Interactive).unwrap();
         assert_eq!(n.max_att_mtu, Some(23));
         assert_eq!(n.max_att_value_payload, Some(20));
+    }
+
+    #[test]
+    fn l2cap_coc_without_reported_mtu_uses_bounded_stream_frame_limit() {
+        let mut a = CapabilityReport::default();
+        let mut b = CapabilityReport::default();
+        let coc = 1 << TransportKind::LeL2capCoc as u8;
+        a.transport_mask = coc;
+        b.transport_mask = coc;
+        a.available_transport_mask = coc;
+        b.available_transport_mask = coc;
+        let n = negotiate(&a, &b, Workload::Bulk).unwrap();
+        assert_eq!(n.transport, TransportKind::LeL2capCoc);
+        assert_eq!(n.max_wire_frame_len, 16 * 1024);
+        assert_eq!(n.max_coc_mtu, None);
     }
 
     #[test]
