@@ -51,6 +51,10 @@ class AndroidGattClient(
     private var activeRxPhy: Int? = null
     private var highThroughputPriorityRequested = false
 
+    /** Current negotiated ATT MTU. It starts at the BLE minimum (23) until Android reports otherwise. */
+    val negotiatedAttMtu: Int
+        @Synchronized get() = mtu
+
     @SuppressLint("MissingPermission")
     @Synchronized
     fun connect(device: BluetoothDevice) {
