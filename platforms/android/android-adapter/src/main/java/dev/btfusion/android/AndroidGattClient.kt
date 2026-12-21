@@ -199,9 +199,10 @@ class AndroidGattClient(
 
         @SuppressLint("MissingPermission")
         override fun onMtuChanged(g: BluetoothGatt, newMtu: Int, status: Int) {
-            val snapshot = synchronized(this@AndroidGattClient) {
+            val state = synchronized(this@AndroidGattClient) {
                 if (status == BluetoothGatt.GATT_SUCCESS && newMtu >= 23) mtu = newMtu
-                if (ready && status == BluetoothGatt.GATT_SUCCESS) {
+                val alreadyReady = ready
+                val snapshot = if (alreadyReady && status == BluetoothGatt.GATT_SUCCESS) {
                     adapter?.let {
                         AndroidCapabilityProbe.inspect(appContext, it).copy(
                             activeTxPhy = activeTxPhy,
@@ -210,9 +211,12 @@ class AndroidGattClient(
                         )
                     }
                 } else null
+                alreadyReady to snapshot
             }
-            if (snapshot != null) listener.onCapabilitiesChanged(snapshot)
-            g.discoverServices()
+            if (state.second != null) listener.onCapabilitiesChanged(state.second!!)
+            // The first MTU callback precedes service discovery. A later MTU update only
+            // refreshes the existing Rust session; it must not rediscover/re-subscribe.
+            if (!state.first) g.discoverServices()
         }
 
         @SuppressLint("MissingPermission")
