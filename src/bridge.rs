@@ -106,6 +106,29 @@ impl AndroidGattBridgeConfig {
     }
 }
 
+/// Local transport facts for a connected Android BluetoothSocket session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AndroidSocketBridgeConfig {
+    /// Use only LE L2CAP CoC or Classic RFCOMM for a socket session.
+    pub transport: TransportKind,
+}
+
+impl AndroidSocketBridgeConfig {
+    fn capability_report(self) -> CapabilityReport {
+        let transport_bit = 1u32 << (self.transport as u8);
+        let codec_mask = (1 << CodecId::Raw as u8) | (1 << CodecId::Lz4Block as u8);
+        CapabilityReport {
+            active_transport: Some(self.transport),
+            // Only the socket bearer is active/available in this isolated session.
+            transport_mask: transport_bit,
+            available_transport_mask: transport_bit,
+            codec_mask,
+            available_codec_mask: codec_mask,
+            ..CapabilityReport::default()
+        }
+    }
+}
+
 /// A decoded application message delivered by the Rust receiver.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BridgeMessage {
@@ -144,7 +167,26 @@ impl RustBridgeSession {
         workload: Workload,
         stream_id: u32,
     ) -> Result<Self, BridgeError> {
-        let local = config.capability_report();
+        Self::from_capability_report(config.capability_report(), workload, stream_id)
+    }
+
+    /// Construct the same Rust sender/receiver for an isolated L2CAP CoC or RFCOMM stream.
+    pub fn new_for_socket(
+        config: AndroidSocketBridgeConfig,
+        workload: Workload,
+        stream_id: u32,
+    ) -> Result<Self, BridgeError> {
+        if !matches!(config.transport, TransportKind::LeL2capCoc | TransportKind::ClassicRfcomm) {
+            return Err(BridgeError("socket bridge requires LE L2CAP CoC or Classic RFCOMM".into()));
+        }
+        Self::from_capability_report(config.capability_report(), workload, stream_id)
+    }
+
+    fn from_capability_report(
+        local: CapabilityReport,
+        workload: Workload,
+        stream_id: u32,
+    ) -> Result<Self, BridgeError> {
         let exchange = CapabilityExchange::new(local, workload, stream_id);
         let hello = exchange
             .local_advertisement_wire(0)
@@ -403,6 +445,28 @@ mod tests {
             | FeatureBits::TAK
             | FeatureBits::CIS_PARAMETER_UPDATE;
         assert_eq!(session.local_capabilities().supported_features.0 & unsupported_or_unreported, 0);
+    }
+
+    #[test]
+    fn socket_bridge_advertises_only_its_active_bearer() {
+        for transport in [TransportKind::LeL2capCoc, TransportKind::ClassicRfcomm] {
+            let session = RustBridgeSession::new_for_socket(
+                AndroidSocketBridgeConfig { transport },
+                Workload::Bulk,
+                900 + transport as u32,
+            ).unwrap();
+            let report = session.local_capabilities();
+            assert_eq!(report.active_transport, Some(transport));
+            assert_eq!(report.transport_mask, 1 << (transport as u8));
+            assert_eq!(report.available_transport_mask, report.transport_mask);
+            assert_eq!(report.available_phy_mask, 0);
+            assert_eq!(report.supported_features.0, 0);
+        }
+        assert!(RustBridgeSession::new_for_socket(
+            AndroidSocketBridgeConfig { transport: TransportKind::Gatt },
+            Workload::Balanced,
+            99,
+        ).is_err());
     }
 
     #[test]
