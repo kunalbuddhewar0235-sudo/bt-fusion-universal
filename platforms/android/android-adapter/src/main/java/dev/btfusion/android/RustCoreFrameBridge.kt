@@ -683,7 +683,13 @@ class RustSocketServerSessions(
             created
         }
         // Notify the host outside the server monitor; callbacks may close the server.
-        listener.onPeerConnected(device)
+        try {
+            listener.onPeerConnected(device)
+        } catch (t: Throwable) {
+            sessions.remove(device.address, session)
+            session.close()
+            throw t
+        }
         return session
     }
 
