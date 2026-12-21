@@ -470,6 +470,24 @@ mod tests {
     }
 
     #[test]
+    fn socket_sessions_negotiate_and_transfer_application_payloads() {
+        let config = AndroidSocketBridgeConfig { transport: TransportKind::LeL2capCoc };
+        let mut local = RustBridgeSession::new_for_socket(config, Workload::Bulk, 901).unwrap();
+        let mut peer = RustBridgeSession::new_for_socket(config, Workload::Bulk, 901).unwrap();
+        exchange(&mut local, &mut peer);
+        assert!(local.is_negotiated() && peer.is_negotiated());
+        assert_eq!(local.negotiated.as_ref().unwrap().transport, TransportKind::LeL2capCoc);
+        let sequence = local.enqueue_message(Lane::Bulk as u8, b"socket stream".to_vec(), 0).unwrap();
+        for frame in local.poll_outgoing_frames(8).unwrap() {
+            peer.push_incoming_frame(&frame).unwrap();
+        }
+        let received = peer.poll_incoming_messages(8).unwrap();
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].sequence, sequence);
+        assert_eq!(received[0].payload, b"socket stream");
+    }
+
+    #[test]
     fn independent_peer_sessions_keep_negotiation_and_sequences_isolated() {
         let mut local_a = RustBridgeSession::new(android_config(false), Workload::Balanced, 100).unwrap();
         let mut peer_a = RustBridgeSession::new(android_config(false), Workload::Balanced, 100).unwrap();
