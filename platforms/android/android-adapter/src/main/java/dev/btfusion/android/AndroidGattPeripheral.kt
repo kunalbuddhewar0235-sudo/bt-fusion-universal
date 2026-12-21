@@ -221,29 +221,42 @@ class AndroidGattPeripheral(
         }
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            var peerConnected = false
+            var peerDisconnected = false
+            var peerLimitExceeded = false
             synchronized(this@AndroidGattPeripheral) {
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                     if (!peers.containsKey(device.address) && peers.size >= maxPeers) {
-                        server?.cancelConnection(device)
-                        listener.onError("GATT peer limit ($maxPeers) reached")
-                        return
-                    }
-                    peers.getOrPut(device.address) { Peer(device) }
-                    listener.onPeerConnected(device)
-                    if (Build.VERSION.SDK_INT >= 26) {
-                        // The peer's capabilities are not known at connect time. Start on
-                        // LE 2M when available; the application may request HDT after BFC1
-                        // capability negotiation returns a mutual HDT result.
-                        val snapshot = AndroidCapabilityProbe.inspect(appContext, adapter)
-                        if (snapshot.le2mSupported) requestPreferredPhy(device, PhyPreference.LE_2M)
+                        peerLimitExceeded = true
+                    } else {
+                        peerConnected = peers.putIfAbsent(device.address, Peer(device)) == null
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            // Start on a conventional PHY. HDT may be requested only after
+                            // this peer's own Rust capability negotiation completes.
+                            val snapshot = AndroidCapabilityProbe.inspect(appContext, adapter)
+                            if (snapshot.le2mSupported) requestPreferredPhy(device, PhyPreference.LE_2M)
+                        }
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    peers.remove(device.address)?.assembler?.clear()
+                    peers.remove(device.address)?.let {
+                        it.assembler.clear()
+                        it.notifications.clear()
+                        it.queuedBytes = 0
+                        peerDisconnected = true
+                    }
                     if (Build.VERSION.SDK_INT < 33 && legacyNotificationInFlight) legacyNotificationInFlight = false
                     peers.values.forEach(::pumpNotifications)
-                    listener.onPeerDisconnected(device)
                 }
             }
+            // Never call host/session listeners while holding the peripheral monitor.
+            // The managed wrapper acquires its own lock before invoking peripheral methods.
+            if (peerLimitExceeded) {
+                server?.cancelConnection(device)
+                listener.onError("GATT peer limit ($maxPeers) reached")
+            } else if (peerConnected) {
+                listener.onPeerConnected(device)
+            }
+            if (peerDisconnected) listener.onPeerDisconnected(device)
         }
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
