@@ -174,26 +174,27 @@ class AndroidGattPeripheral(
     }
 
     @SuppressLint("MissingPermission")
-    @Synchronized
     fun sendFrame(device: BluetoothDevice, frame: ByteArray) {
-        val peer = peers[device.address] ?: error("Peer is not connected")
-        check(peer.subscribed) { "Peer has not subscribed to TX notifications" }
-        val mtuLimit = peer.mtu - 3
-        val chunks = GattChunkCodec.fragment(frame, mtuLimit, nextTransferId++ and 0xFFFF)
-        val bytes = chunks.sumOf { it.size }
-        require(peer.queuedBytes + bytes <= maxQueuedBytesPerPeer) { "GATT notification queue is full" }
-        chunks.forEach { peer.notifications.addLast(it) }
-        peer.queuedBytes += bytes
-        pumpNotifications(peer)
+        val rejected = synchronized(this) {
+            val peer = peers[device.address] ?: error("Peer is not connected")
+            check(peer.subscribed) { "Peer has not subscribed to TX notifications" }
+            val mtuLimit = peer.mtu - 3
+            val chunks = GattChunkCodec.fragment(frame, mtuLimit, nextTransferId++ and 0xFFFF)
+            val bytes = chunks.sumOf { it.size }
+            require(peer.queuedBytes + bytes <= maxQueuedBytesPerPeer) { "GATT notification queue is full" }
+            chunks.forEach { peer.notifications.addLast(it) }
+            peer.queuedBytes += bytes
+            !pumpNotifications(peer)
+        }
+        if (rejected) listener.onError("Android rejected GATT notification; queue retained")
     }
 
     @SuppressLint("MissingPermission")
-    @Synchronized
-    private fun pumpNotifications(peer: Peer) {
-        val gattServer = server ?: return
-        val characteristic = tx ?: return
-        if (!peer.subscribed || peer.notificationInFlight || peer.notifications.isEmpty()) return
-        if (Build.VERSION.SDK_INT < 33 && legacyNotificationInFlight) return
+    private fun pumpNotifications(peer: Peer): Boolean {
+        val gattServer = server ?: return true
+        val characteristic = tx ?: return true
+        if (!peer.subscribed || peer.notificationInFlight || peer.notifications.isEmpty()) return true
+        if (Build.VERSION.SDK_INT < 33 && legacyNotificationInFlight) return true
         val value = peer.notifications.first()
         val accepted = if (Build.VERSION.SDK_INT >= 33) {
             gattServer.notifyCharacteristicChanged(peer.device, characteristic, peer.useIndications, value) == BluetoothStatusCodes.SUCCESS
@@ -206,7 +207,8 @@ class AndroidGattPeripheral(
         if (accepted) {
             peer.notificationInFlight = true
             if (Build.VERSION.SDK_INT < 33) legacyNotificationInFlight = true
-        } else listener.onError("Android rejected GATT notification; queue retained")
+        }
+        return accepted
     }
 
     @SuppressLint("MissingPermission")
@@ -224,6 +226,7 @@ class AndroidGattPeripheral(
             var peerConnected = false
             var peerDisconnected = false
             var peerLimitExceeded = false
+            val pumpErrors = ArrayList<String>()
             synchronized(this@AndroidGattPeripheral) {
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                     if (!peers.containsKey(device.address) && peers.size >= maxPeers) {
@@ -245,9 +248,12 @@ class AndroidGattPeripheral(
                         peerDisconnected = true
                     }
                     if (Build.VERSION.SDK_INT < 33 && legacyNotificationInFlight) legacyNotificationInFlight = false
-                    peers.values.forEach(::pumpNotifications)
+                    peers.values.forEach { peer ->
+                        if (!pumpNotifications(peer)) pumpErrors.add(peer.device.address)
+                    }
                 }
             }
+            pumpErrors.forEach { listener.onError("Android rejected a queued GATT notification for $it") }
             // Never call host/session listeners while holding the peripheral monitor.
             // The managed wrapper acquires its own lock before invoking peripheral methods.
             if (peerLimitExceeded) {
@@ -357,17 +363,19 @@ class AndroidGattPeripheral(
             if (responseNeeded) server?.sendResponse(device, requestId, status, 0, null)
             if (status == BluetoothGatt.GATT_SUCCESS && readyInfo != null) {
                 listener.onPeerReady(readyInfo.first, readyInfo.second, readyInfo.third)
-                synchronized(this@AndroidGattPeripheral) { peers[device.address]?.let(::pumpNotifications) }
             }
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
             var notificationError: String? = null
+            val pumpErrors = ArrayList<String>()
             val queueDrained = synchronized(this@AndroidGattPeripheral) {
                 if (Build.VERSION.SDK_INT < 33) legacyNotificationInFlight = false
                 val peer = peers[device.address]
                 if (peer == null) {
-                    peers.values.forEach(::pumpNotifications)
+                    peers.values.forEach { queuedPeer ->
+                        if (!pumpNotifications(queuedPeer)) pumpErrors.add(queuedPeer.device.address)
+                    }
                     false
                 } else {
                     peer.notificationInFlight = false
@@ -378,11 +386,14 @@ class AndroidGattPeripheral(
                         peer.queuedBytes = 0
                         notificationError = "GATT notification failed: $status; queued transfer fragments discarded"
                     }
-                    peers.values.forEach(::pumpNotifications)
+                    peers.values.forEach { queuedPeer ->
+                        if (!pumpNotifications(queuedPeer)) pumpErrors.add(queuedPeer.device.address)
+                    }
                     status == BluetoothGatt.GATT_SUCCESS && peer.subscribed && peer.notifications.isEmpty()
                 }
             }
             notificationError?.let { listener.onError(it) }
+            pumpErrors.forEach { listener.onError("Android rejected a queued GATT notification for $it") }
             if (queueDrained) listener.onWriteQueueDrained(device)
         }
     }
