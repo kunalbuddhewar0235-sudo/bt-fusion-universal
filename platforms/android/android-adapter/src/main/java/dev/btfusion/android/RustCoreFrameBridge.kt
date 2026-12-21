@@ -524,15 +524,17 @@ class RustSocketPeerSession(
     /** Socket writes block under backpressure; run this on the socket reader/worker thread. */
     private fun flushLocked() {
         val link = transport ?: return
-        repeat(16) {
-            val frame = core.pollOutgoingFrames(1).firstOrNull() ?: return
-            try {
-                link.sendFrame(frame)
-            } catch (t: Throwable) {
-                listener.onError(device, "Bluetooth socket frame write failed", t)
-                closeLocked(t)
-                return
+        try {
+            // Unlike GATT, sockets have no Android write-completion callback to request
+            // the next batch. Drain Rust's bounded outgoing queue until it is empty.
+            while (!closed.get()) {
+                val frames = core.pollOutgoingFrames(64)
+                if (frames.isEmpty()) break
+                frames.forEach(link::sendFrame)
             }
+        } catch (t: Throwable) {
+            listener.onError(device, "Bluetooth socket frame write failed", t)
+            closeLocked(t)
         }
     }
 }
