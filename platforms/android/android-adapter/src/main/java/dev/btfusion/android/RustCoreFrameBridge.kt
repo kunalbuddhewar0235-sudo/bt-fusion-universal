@@ -209,6 +209,193 @@ class RustGattClientSession(
     }
 }
 
+
+/** Host callbacks for the multi-peer, Rust-backed GATT peripheral. */
+interface RustGattPeripheralListener {
+    fun onPeerConnected(device: BluetoothDevice)
+    fun onPeerReady(device: BluetoothDevice, capabilities: AndroidCapabilitySnapshot) {}
+    /** Called once per peer after mutual BFC1 negotiation. */
+    fun onNegotiated(device: BluetoothDevice, featureMask: Long) {}
+    fun onMessage(device: BluetoothDevice, message: RustCoreMessage)
+    fun onCapabilitiesChanged(device: BluetoothDevice, capabilities: AndroidCapabilitySnapshot) {}
+    fun onPeerDisconnected(device: BluetoothDevice)
+    fun onError(message: String, cause: Throwable? = null)
+}
+
+/**
+ * Multi-peer GATT peripheral backed by one independent Rust session per connected device.
+ *
+ * A native session is created only after the peer subscribes to indications/notifications,
+ * so the initial BFC1 hello can be queued immediately. Incoming frames, negotiated limits,
+ * decoded application messages and output queues remain isolated by BluetoothDevice address.
+ */
+class RustGattPeripheralSessions(
+    context: Context,
+    private val listener: RustGattPeripheralListener,
+    private val streamId: Int = 0,
+    private val workload: RustCoreWorkload = RustCoreWorkload.BALANCED,
+    maxPeers: Int = 4,
+    requireEncryptedLink: Boolean = true,
+) : AndroidGattPeripheral.Listener, Closeable {
+    private val peripheral = AndroidGattPeripheral(
+        context = context,
+        listener = this,
+        maxPeers = maxPeers,
+        requireEncryptedLink = requireEncryptedLink,
+    )
+    private val sessions = LinkedHashMap<String, JniRustCoreFrameBridge>()
+    private val devices = LinkedHashMap<String, BluetoothDevice>()
+    private var closed = false
+
+    @Synchronized
+    fun start() {
+        check(!closed) { "GATT peripheral sessions are closed" }
+        peripheral.start()
+    }
+
+    @Synchronized
+    override fun onPeerConnected(device: BluetoothDevice) {
+        if (!closed) {
+            devices[device.address] = device
+            listener.onPeerConnected(device)
+        }
+    }
+
+    @Synchronized
+    override fun onPeerReady(
+        device: BluetoothDevice,
+        capabilities: AndroidCapabilitySnapshot,
+        negotiatedAttMtu: Int,
+    ) {
+        if (closed) return
+        try {
+            devices[device.address] = device
+            val session = sessions[device.address]
+            if (session == null) {
+                val created = JniRustCoreFrameBridge(
+                    capabilities = capabilities,
+                    streamId = streamId,
+                    workload = workload,
+                    attMtu = negotiatedAttMtu,
+                )
+                sessions[device.address] = created
+                flushLocked(device, created)
+            } else {
+                session.updateCapabilities(capabilities, negotiatedAttMtu)
+                flushLocked(device, session)
+            }
+            listener.onPeerReady(device, capabilities)
+        } catch (t: Throwable) {
+            listener.onError("Could not initialize or refresh this peer's Rust GATT session", t)
+        }
+    }
+
+    @Synchronized
+    override fun onFrame(device: BluetoothDevice, frame: ByteArray) {
+        val session = sessions[device.address] ?: return
+        try {
+            val wasNegotiated = session.isNegotiated()
+            session.pushIncomingFrame(frame)
+            flushLocked(device, session)
+            if (!wasNegotiated && session.isNegotiated()) {
+                listener.onNegotiated(device, session.negotiatedFeatureMask())
+            }
+            session.pollIncomingMessages(64).forEach { listener.onMessage(device, it) }
+        } catch (t: Throwable) {
+            listener.onError("Rust rejected a frame from ${device.address}", t)
+        }
+    }
+
+    @Synchronized
+    override fun onWriteQueueDrained(device: BluetoothDevice) {
+        if (closed) return
+        val session = sessions[device.address] ?: return
+        try {
+            flushLocked(device, session)
+        } catch (t: Throwable) {
+            listener.onError("Could not continue this peer's Rust GATT transmit pump", t)
+        }
+    }
+
+    @Synchronized
+    override fun onCapabilitiesChanged(device: BluetoothDevice, capabilities: AndroidCapabilitySnapshot) {
+        val session = sessions[device.address]
+        if (session != null && !closed) {
+            try {
+                val mtu = peripheral.negotiatedAttMtu(device) ?: 23
+                session.updateCapabilities(capabilities, mtu)
+                flushLocked(device, session)
+            } catch (t: Throwable) {
+                listener.onError("Could not refresh capabilities for ${device.address}", t)
+            }
+        }
+        listener.onCapabilitiesChanged(device, capabilities)
+    }
+
+    @Synchronized
+    override fun onPeerDisconnected(device: BluetoothDevice) {
+        sessions.remove(device.address)?.close()
+        devices.remove(device.address)
+        listener.onPeerDisconnected(device)
+    }
+
+    @Synchronized
+    fun sendMessage(
+        device: BluetoothDevice,
+        lane: RustCoreLane,
+        payload: ByteArray,
+        ttlMillis: Long = 0,
+    ): Long {
+        check(!closed) { "GATT peripheral sessions are closed" }
+        val session = checkNotNull(sessions[device.address]) {
+            "Peer must be connected and subscribed before sending"
+        }
+        check(session.isNegotiated()) { "Peer capability negotiation is not complete" }
+        val sequence = session.enqueueMessage(lane, payload, ttlMillis)
+        flushLocked(device, session)
+        return sequence
+    }
+
+    @Synchronized
+    fun isNegotiated(device: BluetoothDevice): Boolean =
+        sessions[device.address]?.isNegotiated() == true
+
+    @Synchronized
+    fun canRequestLeHdt(device: BluetoothDevice): Boolean =
+        sessions[device.address]?.canRequestLeHdt() == true
+
+    @Synchronized
+    fun requestPreferredPhy(
+        device: BluetoothDevice,
+        preference: AndroidGattPeripheral.PhyPreference,
+    ): Boolean {
+        val peerAgreesOnHdt = if (preference == AndroidGattPeripheral.PhyPreference.LE_HDT) {
+            canRequestLeHdt(device)
+        } else false
+        return peripheral.requestPreferredPhy(device, preference, peerSupportsHdt = peerAgreesOnHdt)
+    }
+
+    @Synchronized
+    fun connectedPeerCount(): Int = devices.size
+
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        closed = true
+        sessions.values.forEach(JniRustCoreFrameBridge::close)
+        sessions.clear()
+        devices.clear()
+        peripheral.close()
+    }
+
+    /** Sends one bounded Rust batch; the Android callback asks for the next batch on queue drain. */
+    private fun flushLocked(device: BluetoothDevice, session: JniRustCoreFrameBridge) {
+        RustCoreTransportPump(session).flush(maxFrames = 16) { frame ->
+            peripheral.sendFrame(device, frame)
+        }
+    }
+}
+
 /**
  * Concrete JNI-backed owner for one connected Android GATT session.
  *
