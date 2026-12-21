@@ -214,6 +214,7 @@ class RustGattClientSession(
 interface RustGattPeripheralListener {
     fun onPeerConnected(device: BluetoothDevice)
     fun onPeerReady(device: BluetoothDevice, capabilities: AndroidCapabilitySnapshot) {}
+    fun onPeerNotReady(device: BluetoothDevice) {}
     /** Called once per peer after mutual BFC1 negotiation. */
     fun onNegotiated(device: BluetoothDevice, featureMask: Long) {}
     fun onMessage(device: BluetoothDevice, message: RustCoreMessage)
@@ -245,6 +246,7 @@ class RustGattPeripheralSessions(
     )
     private val sessions = LinkedHashMap<String, JniRustCoreFrameBridge>()
     private val devices = LinkedHashMap<String, BluetoothDevice>()
+    private val readyPeers = LinkedHashSet<String>()
     private var closed = false
 
     @Synchronized
@@ -279,8 +281,10 @@ class RustGattPeripheralSessions(
                     attMtu = negotiatedAttMtu,
                 )
                 sessions[device.address] = created
+                readyPeers.add(device.address)
                 flushLocked(device, created)
             } else {
+                readyPeers.add(device.address)
                 session.updateCapabilities(capabilities, negotiatedAttMtu)
                 flushLocked(device, session)
             }
@@ -333,7 +337,14 @@ class RustGattPeripheralSessions(
     }
 
     @Synchronized
+    override fun onPeerNotReady(device: BluetoothDevice) {
+        readyPeers.remove(device.address)
+        listener.onPeerNotReady(device)
+    }
+
+    @Synchronized
     override fun onPeerDisconnected(device: BluetoothDevice) {
+        readyPeers.remove(device.address)
         sessions.remove(device.address)?.close()
         devices.remove(device.address)
         listener.onPeerDisconnected(device)
@@ -347,8 +358,11 @@ class RustGattPeripheralSessions(
         ttlMillis: Long = 0,
     ): Long {
         check(!closed) { "GATT peripheral sessions are closed" }
-        val session = checkNotNull(sessions[device.address]) {
+        check(readyPeers.contains(device.address)) {
             "Peer must be connected and subscribed before sending"
+        }
+        val session = checkNotNull(sessions[device.address]) {
+            "Peer's Rust session is not initialized"
         }
         check(session.isNegotiated()) { "Peer capability negotiation is not complete" }
         val sequence = session.enqueueMessage(lane, payload, ttlMillis)
@@ -358,11 +372,11 @@ class RustGattPeripheralSessions(
 
     @Synchronized
     fun isNegotiated(device: BluetoothDevice): Boolean =
-        sessions[device.address]?.isNegotiated() == true
+        readyPeers.contains(device.address) && sessions[device.address]?.isNegotiated() == true
 
     @Synchronized
     fun canRequestLeHdt(device: BluetoothDevice): Boolean =
-        sessions[device.address]?.canRequestLeHdt() == true
+        readyPeers.contains(device.address) && sessions[device.address]?.canRequestLeHdt() == true
 
     @Synchronized
     fun requestPreferredPhy(
@@ -389,6 +403,7 @@ class RustGattPeripheralSessions(
         sessions.values.forEach(JniRustCoreFrameBridge::close)
         sessions.clear()
         devices.clear()
+        readyPeers.clear()
         peripheral.close()
     }
 
