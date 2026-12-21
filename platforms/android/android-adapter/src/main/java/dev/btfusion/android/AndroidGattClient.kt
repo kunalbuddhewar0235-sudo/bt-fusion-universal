@@ -30,6 +30,8 @@ class AndroidGattClient(
     interface Listener {
         fun onReady(capabilities: AndroidCapabilitySnapshot)
         fun onFrame(frame: ByteArray)
+        /** Called after the acknowledged ATT write queue drains; hosts may enqueue another frame batch. */
+        fun onWriteQueueDrained() {}
         fun onCapabilitiesChanged(capabilities: AndroidCapabilitySnapshot) {}
         fun onDisconnected(status: Int)
         fun onError(message: String, cause: Throwable? = null)
@@ -259,12 +261,13 @@ class AndroidGattClient(
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-            synchronized(this@AndroidGattClient) {
+            val queueDrained = synchronized(this@AndroidGattClient) {
                 writeInFlight = false
                 if (status == BluetoothGatt.GATT_SUCCESS) {
                     if (writes.isNotEmpty()) queuedBytes -= writes.removeFirst().size
                     if (writes.isEmpty()) restoreBalancedPriorityLocked()
                     pumpWriteLocked()
+                    ready && writes.isEmpty() && !writeInFlight
                 } else {
                     // Later fragments depend on the failed fragment. Drop the remaining logical
                     // transfer tail rather than delivering an unreassemblable partial message.
@@ -272,8 +275,10 @@ class AndroidGattClient(
                     queuedBytes = 0
                     restoreBalancedPriorityLocked()
                     listener.onError("GATT write failed: $status; queued transfer fragments discarded")
+                    false
                 }
             }
+            if (queueDrained) listener.onWriteQueueDrained()
         }
 
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
