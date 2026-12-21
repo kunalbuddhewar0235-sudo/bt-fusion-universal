@@ -289,13 +289,17 @@ class AndroidGattPeripheral(
         ) {
             val peer = synchronized(this@AndroidGattPeripheral) { peers[device.address] }
             var status = BluetoothGatt.GATT_SUCCESS
+            var completeFrame: ByteArray? = null
             if (characteristic.uuid != AndroidGattClient.RX_UUID || preparedWrite || offset != 0 || peer == null) {
                 status = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
             } else {
-                try { peer.assembler.push(value)?.let { listener.onFrame(device, it) } }
+                try { completeFrame = peer.assembler.push(value) }
                 catch (t: Throwable) { status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH; listener.onError("Invalid GATT frame fragment", t) }
             }
+            // Complete the ATT Write Request before the Rust session schedules a response
+            // indication. This keeps the GATT transaction ordered on the shared bearer.
             if (responseNeeded) server?.sendResponse(device, requestId, status, 0, null)
+            if (status == BluetoothGatt.GATT_SUCCESS) completeFrame?.let { listener.onFrame(device, it) }
         }
 
         override fun onDescriptorWriteRequest(
@@ -317,9 +321,10 @@ class AndroidGattPeripheral(
                     status = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
                     null
                 } else {
+                    val wasSubscribed = peer.subscribed
                     peer.subscribed = enableNotify || enableIndicate
                     peer.useIndications = enableIndicate || disable
-                    if (enableNotify || enableIndicate) {
+                    if ((enableNotify || enableIndicate) && !wasSubscribed) {
                         val snapshot = AndroidCapabilityProbe.inspect(appContext, adapter).copy(
                             activeTxPhy = peer.activeTxPhy,
                             activeRxPhy = peer.activeRxPhy,
