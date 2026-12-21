@@ -33,6 +33,10 @@ class AndroidGattPeripheral(
         fun onPeerConnected(device: BluetoothDevice)
         fun onFrame(device: BluetoothDevice, frame: ByteArray)
         fun onPeerDisconnected(device: BluetoothDevice)
+        /** Called after the peer enables CCCD notifications/indications; outbound frames are now accepted. */
+        fun onPeerReady(device: BluetoothDevice, capabilities: AndroidCapabilitySnapshot, negotiatedAttMtu: Int) {}
+        /** Called when this peer's acknowledged indication/notification queue becomes empty. */
+        fun onWriteQueueDrained(device: BluetoothDevice) {}
         fun onCapabilitiesChanged(device: BluetoothDevice, capabilities: AndroidCapabilitySnapshot) {}
         fun onError(message: String, cause: Throwable? = null)
     }
@@ -46,6 +50,8 @@ class AndroidGattPeripheral(
         var notificationInFlight: Boolean = false,
         var subscribed: Boolean = false,
         var useIndications: Boolean = true,
+        var activeTxPhy: Int? = null,
+        var activeRxPhy: Int? = null,
     )
 
     private val appContext = context.applicationContext
@@ -61,6 +67,21 @@ class AndroidGattPeripheral(
 
     init {
         require(maxQueuedBytesPerPeer > 0 && maxPeers > 0)
+    }
+
+    /** Current per-peer ATT MTU, defaulting to 23 until Android reports a larger exchange. */
+    @Synchronized
+    fun negotiatedAttMtu(device: BluetoothDevice): Int? = peers[device.address]?.mtu
+
+    /** A fresh snapshot scoped to this peripheral's connected peer. */
+    @Synchronized
+    fun peerCapabilities(device: BluetoothDevice): AndroidCapabilitySnapshot? {
+        val peer = peers[device.address] ?: return null
+        return AndroidCapabilityProbe.inspect(appContext, adapter).copy(
+            activeTxPhy = peer.activeTxPhy,
+            activeRxPhy = peer.activeRxPhy,
+            activeTransport = "GATT",
+        )
     }
 
     @SuppressLint("MissingPermission")
@@ -226,14 +247,33 @@ class AndroidGattPeripheral(
         }
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
-            synchronized(this@AndroidGattPeripheral) { peers[device.address]?.mtu = mtu.coerceAtLeast(23) }
+            val update = synchronized(this@AndroidGattPeripheral) {
+                val peer = peers[device.address] ?: return
+                peer.mtu = mtu.coerceAtLeast(23)
+                if (peer.subscribed) {
+                    val snapshot = AndroidCapabilityProbe.inspect(appContext, adapter).copy(
+                        activeTxPhy = peer.activeTxPhy,
+                        activeRxPhy = peer.activeRxPhy,
+                        activeTransport = "GATT",
+                    )
+                    snapshot to peer.mtu
+                } else null
+            }
+            update?.let { listener.onCapabilitiesChanged(device, it.first) }
         }
 
         override fun onPhyUpdate(device: BluetoothDevice, txPhy: Int, rxPhy: Int, status: Int) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
-                val snapshot = AndroidCapabilityProbe.inspect(appContext, adapter).copy(
-                    activeTxPhy = txPhy, activeRxPhy = rxPhy, activeTransport = "GATT"
-                )
+                val snapshot = synchronized(this@AndroidGattPeripheral) {
+                    val peer = peers[device.address] ?: return
+                    peer.activeTxPhy = txPhy
+                    peer.activeRxPhy = rxPhy
+                    AndroidCapabilityProbe.inspect(appContext, adapter).copy(
+                        activeTxPhy = txPhy,
+                        activeRxPhy = rxPhy,
+                        activeTransport = "GATT",
+                    )
+                }
                 listener.onCapabilitiesChanged(device, snapshot)
             }
         }
@@ -271,33 +311,52 @@ class AndroidGattPeripheral(
             val enableNotify = value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
             val enableIndicate = value.contentEquals(BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)
             val disable = value.contentEquals(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)
-            synchronized(this@AndroidGattPeripheral) {
+            val readyInfo = synchronized(this@AndroidGattPeripheral) {
                 val peer = peers[device.address]
                 if (descriptor.uuid != AndroidGattClient.CCCD_UUID || preparedWrite || offset != 0 || peer == null || (!enableNotify && !enableIndicate && !disable)) {
                     status = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
+                    null
                 } else {
                     peer.subscribed = enableNotify || enableIndicate
                     peer.useIndications = enableIndicate || disable
+                    if (enableNotify || enableIndicate) {
+                        val snapshot = AndroidCapabilityProbe.inspect(appContext, adapter).copy(
+                            activeTxPhy = peer.activeTxPhy,
+                            activeRxPhy = peer.activeRxPhy,
+                            activeTransport = "GATT",
+                        )
+                        Triple(peer.device, snapshot, peer.mtu)
+                    } else null
                 }
             }
             if (responseNeeded) server?.sendResponse(device, requestId, status, 0, null)
-            if (status == BluetoothGatt.GATT_SUCCESS && (enableNotify || enableIndicate)) synchronized(this@AndroidGattPeripheral) { peers[device.address]?.let(::pumpNotifications) }
+            if (status == BluetoothGatt.GATT_SUCCESS && readyInfo != null) {
+                listener.onPeerReady(readyInfo.first, readyInfo.second, readyInfo.third)
+                synchronized(this@AndroidGattPeripheral) { peers[device.address]?.let(::pumpNotifications) }
+            }
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
-            synchronized(this@AndroidGattPeripheral) {
+            val queueDrained = synchronized(this@AndroidGattPeripheral) {
                 if (Build.VERSION.SDK_INT < 33) legacyNotificationInFlight = false
-                val peer = peers[device.address] ?: run { peers.values.forEach(::pumpNotifications); return }
-                peer.notificationInFlight = false
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    if (peer.notifications.isNotEmpty()) peer.queuedBytes -= peer.notifications.removeFirst().size
+                val peer = peers[device.address]
+                if (peer == null) {
+                    peers.values.forEach(::pumpNotifications)
+                    false
                 } else {
-                    peer.notifications.clear()
-                    peer.queuedBytes = 0
-                    listener.onError("GATT notification failed: $status; queued transfer fragments discarded")
+                    peer.notificationInFlight = false
+                    if (status == BluetoothGatt.GATT_SUCCESS) {
+                        if (peer.notifications.isNotEmpty()) peer.queuedBytes -= peer.notifications.removeFirst().size
+                    } else {
+                        peer.notifications.clear()
+                        peer.queuedBytes = 0
+                        listener.onError("GATT notification failed: $status; queued transfer fragments discarded")
+                    }
+                    peers.values.forEach(::pumpNotifications)
+                    status == BluetoothGatt.GATT_SUCCESS && peer.subscribed && peer.notifications.isEmpty()
                 }
-                peers.values.forEach(::pumpNotifications)
             }
+            if (queueDrained) listener.onWriteQueueDrained(device)
         }
     }
 
