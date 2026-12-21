@@ -1,5 +1,6 @@
 package dev.btfusion.android
 
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.content.Context
 import java.io.Closeable
@@ -420,6 +421,291 @@ class RustGattPeripheralSessions(
         RustCoreTransportPump(session).flush(maxFrames = 16) { frame ->
             peripheral.sendFrame(device, frame)
         }
+    }
+}
+
+
+/** Host callbacks shared by outgoing and accepted CoC/RFCOMM peer sessions. */
+interface RustSocketSessionListener {
+    fun onPeerConnected(device: BluetoothDevice)
+    fun onNegotiated(device: BluetoothDevice, featureMask: Long) {}
+    fun onMessage(device: BluetoothDevice, message: RustCoreMessage)
+    fun onPeerClosed(device: BluetoothDevice, cause: Throwable?)
+    fun onError(device: BluetoothDevice?, message: String, cause: Throwable? = null)
+}
+
+/**
+ * One Rust-backed BluetoothSocket peer. The same class is used for L2CAP CoC and RFCOMM;
+ * each peer owns an independent BFC1 exchange, sender, receiver and sequence space.
+ */
+class RustSocketPeerSession(
+    private val device: BluetoothDevice,
+    private val socketTransport: RustSocketTransport,
+    streamId: Int,
+    workload: RustCoreWorkload,
+    private val listener: RustSocketSessionListener,
+) : AndroidSocketListener, Closeable {
+    private val core = JniRustCoreFrameBridge(streamId, socketTransport, workload)
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var transport: AndroidFramedSocketTransport? = null
+
+    /** Attach after the socket connects/accepts. Queue the local hello before starting reads. */
+    @Synchronized
+    fun attach(transport: AndroidFramedSocketTransport, startReader: Boolean = true) {
+        check(!closed.get()) { "Socket Rust session is closed" }
+        check(this.transport == null) { "A socket transport is already attached" }
+        this.transport = transport
+        flushLocked()
+        if (!closed.get() && startReader) transport.startReading()
+    }
+
+    @Synchronized
+    override fun onFrame(frame: ByteArray) {
+        if (closed.get()) return
+        try {
+            val wasNegotiated = core.isNegotiated()
+            core.pushIncomingFrame(frame)
+            flushLocked()
+            if (!wasNegotiated && core.isNegotiated()) {
+                listener.onNegotiated(device, core.negotiatedFeatureMask())
+            }
+            core.pollIncomingMessages(64).forEach { listener.onMessage(device, it) }
+        } catch (t: Throwable) {
+            listener.onError(device, "Rust rejected an incoming Bluetooth socket frame", t)
+        }
+    }
+
+    override fun onClosed(cause: Throwable?) {
+        val notify = synchronized(this) {
+            if (!closed.compareAndSet(false, true)) false
+            else {
+                transport = null
+                core.close()
+                true
+            }
+        }
+        if (notify) listener.onPeerClosed(device, cause)
+    }
+
+    @Synchronized
+    fun sendMessage(
+        lane: RustCoreLane,
+        payload: ByteArray,
+        ttlMillis: Long = 0,
+    ): Long {
+        check(!closed.get()) { "Socket Rust session is closed" }
+        check(transport != null) { "Bluetooth socket is not connected" }
+        check(core.isNegotiated()) { "Peer capability negotiation is not complete" }
+        val sequence = core.enqueueMessage(lane, payload, ttlMillis)
+        flushLocked()
+        return sequence
+    }
+
+    @Synchronized
+    fun isNegotiated(): Boolean = !closed.get() && core.isNegotiated()
+
+    @Synchronized
+    fun negotiatedFeatureMask(): Long = if (closed.get()) 0L else core.negotiatedFeatureMask()
+
+    @Synchronized
+    override fun close() {
+        closeLocked(null)
+    }
+
+    private fun closeLocked(cause: Throwable?) {
+        if (!closed.compareAndSet(false, true)) return
+        val activeTransport = transport
+        transport = null
+        core.close()
+        activeTransport?.close()
+        listener.onPeerClosed(device, cause)
+    }
+
+    /** Socket writes block under backpressure; run this on the socket reader/worker thread. */
+    private fun flushLocked() {
+        val link = transport ?: return
+        repeat(16) {
+            val frame = core.pollOutgoingFrames(1).firstOrNull() ?: return
+            try {
+                link.sendFrame(frame)
+            } catch (t: Throwable) {
+                listener.onError(device, "Bluetooth socket frame write failed", t)
+                closeLocked(t)
+                return
+            }
+        }
+    }
+}
+
+/**
+ * Blocking client helper for one CoC or RFCOMM peer. Call connect methods from a worker thread.
+ * It starts the socket reader only after its local Rust capability hello has been written.
+ */
+class RustSocketClientSession(
+    context: Context,
+    private val device: BluetoothDevice,
+    private val socketTransport: RustSocketTransport,
+    private val listener: RustSocketSessionListener,
+    streamId: Int = 0,
+    workload: RustCoreWorkload = RustCoreWorkload.BALANCED,
+) : Closeable {
+    private val appContext = context.applicationContext
+    private val peer = RustSocketPeerSession(device, socketTransport, streamId, workload, listener)
+    private var connected = false
+
+    @Synchronized
+    fun connectL2cap(psm: Int) {
+        require(socketTransport == RustSocketTransport.LE_L2CAP_COC) { "This session is not configured for L2CAP CoC" }
+        check(!connected) { "Socket client is already connected" }
+        val socket = AndroidL2capServer.connect(appContext, device, psm, peer, autoStartReader = false)
+        try {
+            listener.onPeerConnected(device)
+            peer.attach(socket, startReader = true)
+            connected = true
+        } catch (t: Throwable) {
+            socket.close()
+            peer.close()
+            throw t
+        }
+    }
+
+    @Synchronized
+    fun connectRfcomm() {
+        require(socketTransport == RustSocketTransport.CLASSIC_RFCOMM) { "This session is not configured for RFCOMM" }
+        check(!connected) { "Socket client is already connected" }
+        val socket = AndroidRfcommServer.connect(appContext, device, peer, autoStartReader = false)
+        try {
+            listener.onPeerConnected(device)
+            peer.attach(socket, startReader = true)
+            connected = true
+        } catch (t: Throwable) {
+            socket.close()
+            peer.close()
+            throw t
+        }
+    }
+
+    fun sendMessage(lane: RustCoreLane, payload: ByteArray, ttlMillis: Long = 0): Long =
+        peer.sendMessage(lane, payload, ttlMillis)
+
+    fun isNegotiated(): Boolean = peer.isNegotiated()
+
+    override fun close() = peer.close()
+}
+
+/** Multi-peer secure CoC or RFCOMM server with one Rust session per accepted Bluetooth device. */
+class RustSocketServerSessions(
+    private val context: Context,
+    private val adapter: BluetoothAdapter,
+    private val socketTransport: RustSocketTransport,
+    private val listener: RustSocketSessionListener,
+    private val streamId: Int = 0,
+    private val workload: RustCoreWorkload = RustCoreWorkload.BALANCED,
+    private val maxConnections: Int = 4,
+) : Closeable {
+    private val sessions = java.util.concurrent.ConcurrentHashMap<String, RustSocketPeerSession>()
+    private var l2capServer: AndroidL2capServer? = null
+    private var rfcommServer: AndroidRfcommServer? = null
+    private var closed = false
+
+    init {
+        require(maxConnections > 0)
+    }
+
+    @Synchronized
+    fun listenL2cap(): Int {
+        require(socketTransport == RustSocketTransport.LE_L2CAP_COC) { "Server is not configured for L2CAP CoC" }
+        check(!closed && l2capServer == null && rfcommServer == null) { "Socket server already started or closed" }
+        val server = AndroidL2capServer.listen(
+            context = context,
+            adapter = adapter,
+            listenerForPeer = ::createPeerSession,
+            onAccepted = ::attachAcceptedPeer,
+            onError = { listener.onError(null, "L2CAP CoC accept failed", it) },
+            maxConnections = maxConnections,
+        )
+        l2capServer = server
+        return server.psm
+    }
+
+    @Synchronized
+    fun listenRfcomm(serviceName: String = "BT-Fusion") {
+        require(socketTransport == RustSocketTransport.CLASSIC_RFCOMM) { "Server is not configured for RFCOMM" }
+        check(!closed && l2capServer == null && rfcommServer == null) { "Socket server already started or closed" }
+        rfcommServer = AndroidRfcommServer.listen(
+            context = context,
+            adapter = adapter,
+            serviceName = serviceName,
+            listenerForPeer = ::createPeerSession,
+            onAccepted = ::attachAcceptedPeer,
+            onError = { listener.onError(null, "RFCOMM accept failed", it) },
+            maxConnections = maxConnections,
+        )
+    }
+
+    @Synchronized
+    fun sendMessage(
+        device: BluetoothDevice,
+        lane: RustCoreLane,
+        payload: ByteArray,
+        ttlMillis: Long = 0,
+    ): Long {
+        check(!closed) { "Socket server is closed" }
+        val session = checkNotNull(sessions[device.address]) { "Bluetooth peer is not connected" }
+        return session.sendMessage(lane, payload, ttlMillis)
+    }
+
+    fun isNegotiated(device: BluetoothDevice): Boolean =
+        sessions[device.address]?.isNegotiated() == true
+
+    fun connectedPeerCount(): Int = sessions.size
+
+    private fun createPeerSession(device: BluetoothDevice): AndroidSocketListener {
+        lateinit var session: RustSocketPeerSession
+        session = RustSocketPeerSession(device, socketTransport, streamId, workload, object : RustSocketSessionListener {
+            override fun onPeerConnected(device: BluetoothDevice) = listener.onPeerConnected(device)
+            override fun onNegotiated(device: BluetoothDevice, featureMask: Long) =
+                listener.onNegotiated(device, featureMask)
+            override fun onMessage(device: BluetoothDevice, message: RustCoreMessage) =
+                listener.onMessage(device, message)
+            override fun onPeerClosed(device: BluetoothDevice, cause: Throwable?) {
+                sessions.remove(device.address, session)
+                listener.onPeerClosed(device, cause)
+            }
+            override fun onError(device: BluetoothDevice?, message: String, cause: Throwable?) =
+                listener.onError(device, message, cause)
+        })
+        sessions[device.address] = session
+        listener.onPeerConnected(device)
+        return session
+    }
+
+    private fun attachAcceptedPeer(device: BluetoothDevice, transport: AndroidFramedSocketTransport) {
+        val session = sessions[device.address]
+        if (session == null || closed) {
+            transport.close()
+            return
+        }
+        try {
+            // The Android acceptor starts the reader after this callback returns.
+            session.attach(transport, startReader = false)
+        } catch (t: Throwable) {
+            transport.close()
+            session.close()
+            listener.onError(device, "Could not attach accepted socket to Rust session", t)
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        closed = true
+        l2capServer?.close()
+        rfcommServer?.close()
+        l2capServer = null
+        rfcommServer = null
+        sessions.values.forEach(RustSocketPeerSession::close)
+        sessions.clear()
     }
 }
 
