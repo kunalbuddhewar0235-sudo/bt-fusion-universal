@@ -406,6 +406,28 @@ mod tests {
     }
 
     #[test]
+    fn runtime_capability_refresh_re_advertises_live_mtu_and_phy() {
+        let mut local = RustBridgeSession::new(android_config(false), Workload::Balanced, 12).unwrap();
+        let mut peer = RustBridgeSession::new(android_config(false), Workload::Balanced, 12).unwrap();
+        exchange(&mut local, &mut peer);
+
+        let mut refreshed = android_config(false);
+        refreshed.att_mtu = Some(64);
+        refreshed.active_tx_phy = Some(Phy::LeCoded);
+        refreshed.active_rx_phy = Some(Phy::LeCoded);
+        local.update_runtime_config(refreshed).unwrap();
+
+        assert_eq!(local.local_capabilities().att_mtu, Some(64));
+        assert_eq!(local.local_capabilities().active_tx_phy, Some(Phy::LeCoded));
+        let update = local.poll_outgoing_frames(8).unwrap();
+        assert_eq!(update.len(), 1);
+        peer.push_incoming_frame(&update[0]).unwrap();
+        let peer_report = peer.exchange.peer_report().unwrap();
+        assert_eq!(peer_report.att_mtu, Some(64));
+        assert_eq!(peer_report.active_tx_phy, Some(Phy::LeCoded));
+    }
+
+    #[test]
     fn application_frames_from_other_streams_are_rejected_after_negotiation() {
         let mut session = RustBridgeSession::new(android_config(false), Workload::Balanced, 10).unwrap();
         let mut peer = RustBridgeSession::new(android_config(false), Workload::Balanced, 10).unwrap();
