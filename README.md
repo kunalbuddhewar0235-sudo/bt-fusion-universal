@@ -2,7 +2,7 @@
 
 A portable Rust core for capability-aware Bluetooth data transfer. The project is designed around one principle: **discover and use capabilities that both endpoints and their operating systems actually expose; never infer support from a Bluetooth version label.**
 
-The Rust crate implements the transport-independent foundation. A separate Android library adapter has been added for BLE discovery, GATT central/peripheral, LE L2CAP CoC, Classic RFCOMM and live PHY reporting. It now provides a managed Rust-backed GATT central session and a multi-peer GATT peripheral session manager, each with independent connection-scoped Rust state. This is source code for an adapter library, not yet a ready-to-install consumer application.
+The Rust crate implements the transport-independent foundation. A separate Android library adapter has been added for BLE discovery, GATT central/peripheral, LE L2CAP CoC, Classic RFCOMM and live PHY reporting. Managed Rust-backed sessions now cover GATT central, multi-peer GATT peripheral, and CoC/RFCOMM client/server connections, with independent connection-scoped Rust state. This is source code for an adapter library, not yet a ready-to-install consumer application.
 
 ## What is implemented in this initial core
 
@@ -19,7 +19,7 @@ The Rust crate implements the transport-independent foundation. A separate Andro
 
 ## Important scope boundaries
 
-The Android adapter source is under `platforms/android/android-adapter`. It includes BLE scanning, GATT central/peripheral services, negotiated ATT MTU tracking, PHY preference/active PHY callbacks, secure LE L2CAP CoC sockets and secure Classic RFCOMM sockets. It uses a small Kotlin Android API layer while keeping codecs, scheduler and protocol in Rust. The Android AAR contains an arm64-v8a JNI library; `RustGattClientSession` owns one Rust sender, receiver and BFC1 exchange for its GATT connection, while `RustGattPeripheralSessions` owns a separate Rust session for each connected peripheral peer. Windows, Linux/BlueZ, macOS and iOS adapters are not implemented.
+The Android adapter source is under `platforms/android/android-adapter`. It includes BLE scanning, GATT central/peripheral services, negotiated ATT MTU tracking, PHY preference/active PHY callbacks, secure LE L2CAP CoC sockets and secure Classic RFCOMM sockets. It uses a small Kotlin Android API layer while keeping codecs, scheduler and protocol in Rust. The Android AAR contains an arm64-v8a JNI library. `RustGattClientSession` owns one Rust session for its GATT connection; `RustGattPeripheralSessions` owns one session per connected GATT peer; `RustSocketClientSession` and `RustSocketServerSessions` provide the same BTF2/BFC1 session path for CoC and RFCOMM. Windows, Linux/BlueZ, macOS and iOS adapters are not implemented.
 
 Bluetooth Core 6.x/7.x feature bits and PHY selections are capability-model entries, not evidence that a device implements them. The OS adapter must query the controller/OS, inspect the connected peer, negotiate what can be used, and update the report. A preferred PHY is only a request target; the adapter must read back the actual active PHY.
 
