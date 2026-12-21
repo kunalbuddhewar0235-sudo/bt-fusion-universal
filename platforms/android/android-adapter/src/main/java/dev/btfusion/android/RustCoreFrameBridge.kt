@@ -119,6 +119,16 @@ class RustGattClientSession(
     }
 
     @Synchronized
+    override fun onWriteQueueDrained() {
+        if (closed || core == null) return
+        try {
+            flushLocked()
+        } catch (t: Throwable) {
+            listener.onError("Could not continue the Rust GATT transmit pump", t)
+        }
+    }
+
+    @Synchronized
     override fun onCapabilitiesChanged(capabilities: AndroidCapabilitySnapshot) {
         val session = core
         if (session != null && !closed) {
