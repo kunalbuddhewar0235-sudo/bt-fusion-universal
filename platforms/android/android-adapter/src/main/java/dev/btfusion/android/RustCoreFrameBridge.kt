@@ -58,6 +58,8 @@ data class RustCoreMessage(
 /** Host callbacks after the Rust-owned GATT session has negotiated and decoded a message. */
 interface RustGattSessionListener {
     fun onReady(capabilities: AndroidCapabilitySnapshot)
+    /** Called once when both BFC1 advertisements have been accepted for this connection. */
+    fun onNegotiated(featureMask: Long) {}
     fun onMessage(message: RustCoreMessage)
     fun onCapabilitiesChanged(capabilities: AndroidCapabilitySnapshot) {}
     fun onDisconnected(status: Int)
@@ -110,8 +112,12 @@ class RustGattClientSession(
     override fun onFrame(frame: ByteArray) {
         val session = core ?: return
         try {
+            val wasNegotiated = session.isNegotiated()
             session.pushIncomingFrame(frame)
             flushLocked()
+            if (!wasNegotiated && session.isNegotiated()) {
+                listener.onNegotiated(session.negotiatedFeatureMask())
+            }
             session.pollIncomingMessages(64).forEach(listener::onMessage)
         } catch (t: Throwable) {
             listener.onError("Rust rejected an incoming GATT frame", t)
