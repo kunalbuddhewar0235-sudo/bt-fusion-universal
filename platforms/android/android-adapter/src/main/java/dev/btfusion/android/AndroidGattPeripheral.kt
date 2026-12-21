@@ -382,7 +382,7 @@ class AndroidGattPeripheral(
                     status == BluetoothGatt.GATT_SUCCESS && peer.subscribed && peer.notifications.isEmpty()
                 }
             }
-            notificationError?.let(listener::onError)
+            notificationError?.let { listener.onError(it) }
             if (queueDrained) listener.onWriteQueueDrained(device)
         }
     }
