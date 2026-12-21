@@ -33,6 +33,11 @@ class RustCoreTransportPump(private val core: RustCoreFrameBridge) {
 }
 
 
+enum class RustSocketTransport(internal val nativeValue: Int) {
+    LE_L2CAP_COC(1),
+    CLASSIC_RFCOMM(2),
+}
+
 enum class RustCoreWorkload(internal val nativeValue: Int) {
     INTERACTIVE(0),
     BALANCED(1),
@@ -424,37 +429,55 @@ class RustGattPeripheralSessions(
  * Create it after the GATT service is ready, using the latest capability snapshot and
  * negotiated ATT MTU. Both peers must use the same per-connection streamId.
  */
-class JniRustCoreFrameBridge(
-    private var capabilities: AndroidCapabilitySnapshot,
+class JniRustCoreFrameBridge private constructor(
+    private var capabilities: AndroidCapabilitySnapshot?,
     private val streamId: Int,
-    workload: RustCoreWorkload = RustCoreWorkload.BALANCED,
-    attMtu: Int = 23,
+    workload: RustCoreWorkload,
+    private val socketTransport: RustSocketTransport?,
+    attMtu: Int,
 ) : RustCoreFrameBridge, Closeable {
+    constructor(
+        capabilities: AndroidCapabilitySnapshot,
+        streamId: Int,
+        workload: RustCoreWorkload = RustCoreWorkload.BALANCED,
+        attMtu: Int = 23,
+    ) : this(capabilities, streamId, workload, null, attMtu)
+
+    constructor(
+        streamId: Int,
+        transport: RustSocketTransport,
+        workload: RustCoreWorkload = RustCoreWorkload.BALANCED,
+    ) : this(null, streamId, workload, transport, 23)
+
     private var nativeHandle: Long
 
     init {
-        require(capabilities.bleSupported) { "Bluetooth LE is not supported by this device" }
-        require(capabilities.bluetoothEnabled == true) { "Bluetooth must be enabled before creating a GATT bridge" }
-        require(attMtu in 23..517) { "ATT MTU must be between 23 and 517" }
-
-        nativeHandle = nativeCreateSession(
-            streamId,
-            workload.nativeValue,
-            capabilities.bleSupported,
-            capabilities.bluetoothEnabled == true,
-            capabilities.le2mSupported,
-            capabilities.leCodedSupported,
-            capabilities.leHdtSupported == true,
-            AndroidCapabilityProbe.hdtPhyMaskOrNull() != null,
-            capabilities.dataLengthExtensionSupported == true,
-            capabilities.extendedAdvertisingSupported,
-            capabilities.eattSupported == true,
-            capabilities.leIsochronousSupported == true,
-            capabilities.shorterConnectionIntervalSupported == true,
-            attMtu,
-            normalizeAndroidPhy(capabilities.activeTxPhy),
-            normalizeAndroidPhy(capabilities.activeRxPhy),
-        )
+        nativeHandle = if (socketTransport == null) {
+            val snapshot = checkNotNull(capabilities)
+            require(snapshot.bleSupported) { "Bluetooth LE is not supported by this device" }
+            require(snapshot.bluetoothEnabled == true) { "Bluetooth must be enabled before creating a GATT bridge" }
+            require(attMtu in 23..517) { "ATT MTU must be between 23 and 517" }
+            nativeCreateSession(
+                streamId,
+                workload.nativeValue,
+                snapshot.bleSupported,
+                snapshot.bluetoothEnabled == true,
+                snapshot.le2mSupported,
+                snapshot.leCodedSupported,
+                snapshot.leHdtSupported == true,
+                AndroidCapabilityProbe.hdtPhyMaskOrNull() != null,
+                snapshot.dataLengthExtensionSupported == true,
+                snapshot.extendedAdvertisingSupported,
+                snapshot.eattSupported == true,
+                snapshot.leIsochronousSupported == true,
+                snapshot.shorterConnectionIntervalSupported == true,
+                attMtu,
+                normalizeAndroidPhy(snapshot.activeTxPhy),
+                normalizeAndroidPhy(snapshot.activeRxPhy),
+            )
+        } else {
+            nativeCreateSocketSession(streamId, workload.nativeValue, socketTransport.nativeValue)
+        }
         check(nativeHandle != 0L) { "Rust native bridge could not create a session" }
     }
 
@@ -475,6 +498,7 @@ class JniRustCoreFrameBridge(
     @Synchronized
     fun updateCapabilities(capabilities: AndroidCapabilitySnapshot, attMtu: Int) {
         checkOpen()
+        check(socketTransport == null) { "Live Android capability refresh is only available for GATT sessions" }
         require(attMtu in 23..517) { "ATT MTU must be between 23 and 517" }
         check(nativeUpdateCapabilities(
             nativeHandle,
@@ -541,8 +565,10 @@ class JniRustCoreFrameBridge(
     @Synchronized
     fun canRequestLeHdt(): Boolean {
         checkOpen()
+        val snapshot = capabilities ?: return false
+        if (socketTransport != null) return false
         val mutualHdt = (negotiatedFeatureMask() and HDT_FEATURE_BIT) != 0L
-        return capabilities.leHdtSupported == true &&
+        return snapshot.leHdtSupported == true &&
             AndroidCapabilityProbe.hdtPhyMaskOrNull() != null &&
             isNegotiated() &&
             mutualHdt
@@ -559,6 +585,12 @@ class JniRustCoreFrameBridge(
     private fun checkOpen() {
         check(nativeHandle != 0L) { "Rust native bridge session is closed" }
     }
+
+    private external fun nativeCreateSocketSession(
+        streamId: Int,
+        workload: Int,
+        transportKind: Int,
+    ): Long
 
     private external fun nativeCreateSession(
         streamId: Int,
