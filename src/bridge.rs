@@ -476,7 +476,16 @@ mod tests {
         let mut peer = RustBridgeSession::new_for_socket(config, Workload::Bulk, 902).unwrap();
         exchange(&mut local, &mut peer);
 
-        let payload = vec![0x5a; 300 * 1024];
+        // Deterministic xorshift bytes avoid LZ4 collapsing the test to a single frame.
+        let mut state = 0x6d2b_79f5u32;
+        let payload: Vec<u8> = (0..300 * 1024)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 24) as u8
+            })
+            .collect();
         let sequence = local.enqueue_message(Lane::Bulk as u8, payload.clone(), 0).unwrap();
         let mut frame_count = 0usize;
         loop {
