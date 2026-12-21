@@ -324,7 +324,10 @@ class RustGattPeripheralSessions(
     @Synchronized
     override fun onCapabilitiesChanged(device: BluetoothDevice, capabilities: AndroidCapabilitySnapshot) {
         val session = sessions[device.address]
-        if (session != null && !closed) {
+        // While CCCD is disabled the peer cannot receive an updated BFC1 advertisement.
+        // Keep the live snapshot for the host; onPeerReady will refresh the Rust report
+        // with the newest Android facts when notifications/indications are re-enabled.
+        if (session != null && readyPeers.contains(device.address) && !closed) {
             try {
                 val mtu = peripheral.negotiatedAttMtu(device) ?: 23
                 session.updateCapabilities(capabilities, mtu)
